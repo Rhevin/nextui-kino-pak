@@ -4,8 +4,6 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 > **This is a fork** of [evolver79/nextui-kino-pak](https://github.com/evolver79/nextui-kino-pak) that adds H.264 hardware decoding on the Anbernic H700 (made for the RG SP on BaseOS) and updates the bundled libraries. For everything else, use the original.
 >
-> Measured on an RG SP (BaseOS 1.7.2) with 24 fps test clips: 480p H.264 plays at full speed in hardware. 1080p H.264 decodes in hardware but shows about 19 of 24 frames a second, because scaling and drawing are still done by the CPU. 720p HEVC, in software, shows about 22.
->
 > There are no ready-made paks here: the H700 build needs Allwinner's CedarC libraries, which are partly closed and have no clear licence to pass on. `./package.sh` fetches them from a pinned commit and builds a pak for your own device.
 
 <p>
@@ -22,6 +20,19 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), brightness, contrast and deinterlacing.
 - **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`); on H700 H.264 in hardware and HEVC in software. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
+
+## H700 benchmark
+
+Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps, one run each with `kino --bench`:
+
+| Clip | Decoder | Frames shown per second | CPU (100% = one core) |
+|---|---|---|---|
+| 480p H.264 | hardware | 24 | 116% |
+| 1080p H.264 | hardware | 19 | 120% |
+| 1080p H.264 | software, for comparison | 18 | 184% |
+| 720p HEVC | software | 22 | 166% |
+
+1080p isn't fully smooth yet. The video engine alone decoded a 1080p clip at 119 fps in a separate test, so the limit is most likely what comes after it: copying, scaling and drawing on the CPU. For the smoothest playback on the 720×480 screen, use 480p H.264.
 
 ## Install
 
