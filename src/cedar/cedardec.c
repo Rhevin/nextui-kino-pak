@@ -2,7 +2,7 @@
 // H700, through the CedarC libraries (/usr/lib on the Brick, the pak's cedar-h700 on the H700), loaded at run
 // time. Copied into FFmpeg's libavcodec by build/deps.sh; mpv picks them
 // with --vd=lavc:h264_cedar,lavc:hevc_cedar and falls back to the normal decoders when init fails (no engine,
-// 10-bit, too big). If the engine fails later in a file, this decoder carries on in software itself.
+// 10-bit H.264, too big). If the engine fails later in a file, this decoder carries on in software itself.
 // The engine part is Tuner's hwdec.c (CedarC 1.3.0 struct layout, checked against the library: memops at byte
 // 136, VE ops at 152, proc info at 180).
 #define _GNU_SOURCE
@@ -64,6 +64,16 @@ static atomic_int busy;   // the video engine is one: one decoder at a time
 
 typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, hw, hh; } HwDec;   // hw, hh: the size when the engine halves it, else 0
 
+// The 1.2 engine library does HEVC only on the versions it lists. The H700's is not listed, but decodes HEVC exactly as
+// 31010 does (checked frame by frame against software), so that is what the library is told, for HEVC only.
+static int hevc_now;
+static uint64_t (*real_version)(void *);
+static uint64_t ve_version(void *ve) {
+  uint64_t v = real_version(ve);
+  return hevc_now && v == 0x3301000012011 ? 0x3101000012011 : v;
+}
+enum { VE_OPS_VERSION = 7 };   // getIcVeVersion's place in 1.2's VeOpsS (ve/include/veInterface.h)
+
 static int hw_available(void) {
   static int state = -1;
   if (state >= 0) return state;
@@ -77,6 +87,11 @@ static int hw_available(void) {
   AddVDPlugin();
   v12 = dlsym(RTLD_DEFAULT, "kino_cedarc_12") != NULL;
   if (v12 && (access("/dev/cedar_dev", R_OK | W_OK) || access("/dev/ion", R_OK))) return 0;   // 1.2 crashes without them
+  if (v12) {
+    void **(*ops)(int) = (void **(*)(int))dlsym(RTLD_DEFAULT, "GetVeOpsS"), **t = ops ? ops(0) : NULL;
+    if (!t || !t[VE_OPS_VERSION]) return 0;
+    real_version = (uint64_t (*)(void *))t[VE_OPS_VERSION]; t[VE_OPS_VERSION] = (void *)ve_version;
+  }
   if (!(mem = MemAdapterGetOpsS())) return 0;
   flush_cache = v12 ? ((ScMemOpsS12 *)mem)->flush_cache : ((ScMemOpsS *)mem)->flush_cache;
   if ((v12 ? ((ScMemOpsS12 *)mem)->open() : ((ScMemOpsS *)mem)->open()) < 0) return 0;
@@ -94,18 +109,19 @@ static void hw_close(HwDec *d) {
 
 static HwDec *hw_open(const AVCodecParameters *par, AVRational time_base, double fps) {
   int h265 = par->codec_id == AV_CODEC_ID_HEVC;
-  if (par->format != AV_PIX_FMT_NONE && par->format != AV_PIX_FMT_YUV420P && par->format != AV_PIX_FMT_YUVJ420P) return NULL;   // 10-bit, 4:2:2
-  // The pixel format may not be known yet when mpv opens the decoder: the profile tells 10-bit too.
-  if (h265 && (par->profile == AV_PROFILE_HEVC_MAIN_10 || par->profile == AV_PROFILE_HEVC_REXT)) return NULL;
-  if (!h265 && par->profile >= AV_PROFILE_H264_HIGH_10 && par->profile != AV_PROFILE_H264_CONSTRAINED_BASELINE) return NULL;
-  if (par->bits_per_raw_sample > 8) return NULL;
-  if (par->width > 4096 || par->height > 2304) return NULL;
   if (!hw_available()) return NULL;
-  if (h265 && v12) return NULL;   // the 1.2 engine refuses HEVC on the H700
+  int ten = h265 && v12;   // the 1.2 engine also takes 10-bit HEVC, and gives it out as 8-bit
+  if (par->format != AV_PIX_FMT_NONE && par->format != AV_PIX_FMT_YUV420P && par->format != AV_PIX_FMT_YUVJ420P && !(ten && par->format == AV_PIX_FMT_YUV420P10)) return NULL;   // 10-bit, 4:2:2
+  // The pixel format may not be known yet when mpv opens the decoder: the profile tells 10-bit too.
+  if (h265 && ((par->profile == AV_PROFILE_HEVC_MAIN_10 && !ten) || par->profile == AV_PROFILE_HEVC_REXT)) return NULL;
+  if (!h265 && par->profile >= AV_PROFILE_H264_HIGH_10 && par->profile != AV_PROFILE_H264_CONSTRAINED_BASELINE) return NULL;
+  if (par->bits_per_raw_sample > (ten ? 10 : 8)) return NULL;
+  if (par->width > 4096 || par->height > 2304) return NULL;
   for (int i = 0, z = 0; !atomic_compare_exchange_strong(&busy, &z, 1); i++, z = 0) {   // a closing decoder: wait a moment
     if (i > 40) return NULL;
     usleep(20000);
   }
+  hevc_now = h265;
   HwDec *d = av_mallocz(sizeof *d);
   d->tb = time_base; d->tmp = av_packet_alloc();
   if (par->extradata_size && par->extradata[0] == 1) {   // avcC / hvcC (mp4, mkv): the engine wants Annex B
@@ -212,7 +228,21 @@ typedef struct {
   double fps;
   AVPacket *pkt;
   int eof, sw_drain, drained;
+  AVPacket *gop[300];      // the packets since the last keyframe: software can only start from one
+  int ngop, replayed;      // ngop -1: more than fit, so software waits for the next keyframe
+  int64_t shown;           // the last picture the engine gave out: the replay skips up to there
 } CedarCtx;
+
+static void gop_clear(CedarCtx *c) {
+  for (int i = 0; i < c->ngop; i++) av_packet_free(&c->gop[i]);
+  c->ngop = c->replayed = 0;
+}
+static void gop_add(CedarCtx *c) {
+  if (c->pkt->flags & AV_PKT_FLAG_KEY) gop_clear(c);
+  if (c->ngop < 0) return;
+  if (c->ngop == FF_ARRAY_ELEMS(c->gop) || !(c->gop[c->ngop] = av_packet_clone(c->pkt))) { gop_clear(c); c->ngop = -1; return; }
+  c->ngop++;
+}
 
 static int start_hw(AVCodecContext *avctx) {
   CedarCtx *c = avctx->priv_data;
@@ -223,6 +253,7 @@ static int start_hw(AVCodecContext *avctx) {
 static int start_sw(AVCodecContext *avctx) {
   CedarCtx *c = avctx->priv_data;
   hw_close(c->hw); c->hw = NULL;
+  if (c->ngop > 0) av_packet_unref(c->pkt);   // it is the last one kept
   const AVCodec *dec = avcodec_find_decoder_by_name(avctx->codec_id == AV_CODEC_ID_HEVC ? "hevc" : "h264");
   if (!dec || !(c->sw = avcodec_alloc_context3(dec))) return AVERROR(ENOMEM);
   avcodec_parameters_to_context(c->sw, c->par);
@@ -243,6 +274,7 @@ static av_cold int cedar_init(AVCodecContext *avctx) {
   c->tb = avctx->pkt_timebase.num > 0 ? avctx->pkt_timebase : (AVRational){ 1, 1000000 };
   c->fps = avctx->framerate.num > 0 ? av_q2d(avctx->framerate) : 0;
   avctx->pix_fmt = AV_PIX_FMT_YUV420P;
+  c->shown = AV_NOPTS_VALUE;
   int r = start_hw(avctx);
   if (r < 0) av_log(avctx, AV_LOG_INFO, "video engine not available for this stream\n");
   return r;   // failing here lets mpv use the normal decoder
@@ -252,7 +284,13 @@ static int sw_receive(AVCodecContext *avctx, AVFrame *frame) {
   CedarCtx *c = avctx->priv_data;
   for (;;) {
     int r = avcodec_receive_frame(c->sw, frame);
+    if (r == 0 && c->shown != AV_NOPTS_VALUE && frame->pts != AV_NOPTS_VALUE && frame->pts <= c->shown) { av_frame_unref(frame); continue; }
     if (r != AVERROR(EAGAIN)) return r;
+    if (c->replayed < c->ngop) {
+      if (avcodec_send_packet(c->sw, c->gop[c->replayed]) != AVERROR(EAGAIN)) c->replayed++;
+      continue;
+    }
+    if (c->ngop) gop_clear(c);
     if (c->eof) {
       if (c->sw_drain) return AVERROR_EOF;
       c->sw_drain = 1; avcodec_send_packet(c->sw, NULL); continue;
@@ -275,6 +313,7 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
     if (r > 0) {
       c->drained = 0;
       frame->pts = frame->pts < 0 ? AV_NOPTS_VALUE : av_rescale_q(frame->pts, (AVRational){ 1, 1000000 }, c->tb);
+      c->shown = frame->pts;
       frame->pkt_dts = AV_NOPTS_VALUE;
       frame->sample_aspect_ratio = avctx->sample_aspect_ratio;
       return 0;
@@ -290,6 +329,7 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
       r = ff_decode_get_packet(avctx, c->pkt);
       if (r == AVERROR_EOF) { c->eof = 1; continue; }
       if (r < 0) return r;   // EAGAIN: mpv sends more
+      gop_add(c);
     }
     r = hw_send(c->hw, c->pkt);
     if (r == AVERROR(EAGAIN)) { if (spins > 200) usleep(1000); continue; }   // full: take pictures first
@@ -300,8 +340,8 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
 
 static void cedar_flush(AVCodecContext *avctx) {   // after a seek: start over (the engine has no reset we trust)
   CedarCtx *c = avctx->priv_data;
-  av_packet_unref(c->pkt);
-  c->eof = c->sw_drain = c->drained = 0;
+  av_packet_unref(c->pkt); gop_clear(c);
+  c->eof = c->sw_drain = c->drained = 0; c->shown = AV_NOPTS_VALUE;
   if (c->sw) { avcodec_flush_buffers(c->sw); return; }
   hw_close(c->hw); c->hw = NULL;
   if (start_hw(avctx) < 0) start_sw(avctx);
@@ -311,7 +351,7 @@ static av_cold int cedar_close(AVCodecContext *avctx) {
   CedarCtx *c = avctx->priv_data;
   hw_close(c->hw); c->hw = NULL;
   avcodec_free_context(&c->sw);
-  av_packet_free(&c->pkt);
+  av_packet_free(&c->pkt); gop_clear(c);
   avcodec_parameters_free(&c->par);
   return 0;
 }

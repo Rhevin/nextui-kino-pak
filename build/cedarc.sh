@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs inside the build container: the H700's video engine libraries, into build/out/cedar-h700. BaseOS has the kernel
-# driver but not these. The open parts of CedarC 1.2 are compiled here; the closed ones (libVE, the engine, H.264) are
-# copied. Only H.264 is packed: this engine library refuses HEVC on the H700, which then plays in software.
+# driver but not these. The open parts of CedarC 1.2 are compiled here; the closed ones (libVE, the engine, H.264,
+# HEVC) are copied.
 set -e
 S=/w/deps/cedarc; B=$S/library/aarch64-linux-gnu; O=/w/build/out/cedar-h700
 rm -rf $O && mkdir -p $O
@@ -18,6 +18,6 @@ cd $S/vdecoder
 echo 'const int kino_cedarc_12 = 1;   /* tells src/cedar/cedardec.c which struct layout this is */' > /tmp/mark.c
 $CC /tmp/mark.c fbm.c pixel_format.c vdecoder.c sbm/*.c -Wl,-soname,libvdecoder.so,--allow-shlib-undefined -o $O/libvdecoder.so \
   -L$O -L$B -lcdc_base -lMemAdapter -lVE -lvideoengine -ldl -lpthread
-for l in VE videoengine awh264 cwrapper logwrapper; do cp $B/lib$l.so $O/; done
+for l in VE videoengine awh264 awh265 cwrapper logwrapper; do cp $B/lib$l.so $O/; done
 aarch64-linux-gnu-strip $O/libcdc_base.so $O/libMemAdapter.so $O/libvdecoder.so
 chmod 755 $O/*.so
