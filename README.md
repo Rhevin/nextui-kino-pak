@@ -23,16 +23,15 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 ## H700 benchmark
 
-Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps, one run each with `kino --bench`:
+Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps (240 frames), one run each with `kino --bench`. CPU: 100% = one core.
 
-| Clip | Decoder | Frames shown per second | CPU (100% = one core) |
-|---|---|---|---|
-| 480p H.264 | hardware | 24 | 116% |
-| 1080p H.264 | hardware | 19 | 120% |
-| 1080p H.264 | software, for comparison | 18 | 184% |
-| 720p HEVC | software | 22 | 166% |
+| Clip | Decoder | Frames shown, v1.3.1-h700.1 | Frames shown, now | CPU, v1.3.1-h700.1 | CPU, now |
+|---|---|---|---|---|---|
+| 480p H.264 | hardware | 239 | 240 | 98% | 64% |
+| 1080p H.264 | hardware | 192 | 240 | 120% | 67% |
+| 720p HEVC | software | 220 | 239 | 167% | 124% |
 
-1080p isn't fully smooth yet. The video engine alone decoded a 1080p clip at 119 fps in a separate test, so the limit is most likely what comes after it: copying, scaling and drawing on the CPU. For the smoothest playback on the 720×480 screen, use 480p H.264.
+What changed: the film is drawn at the screen's own size (720×480) instead of the 1152×768 layout size, mpv's fast colour conversion is on, and the video engine halves 1080p before the CPU touches it.
 
 ## Install
 

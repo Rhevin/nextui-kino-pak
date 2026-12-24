@@ -62,7 +62,7 @@ static void (*flush_cache)(void *, int);
 static int v12;                           // CedarC 1.2: build/cedarc.sh marks its libvdecoder
 static atomic_int busy;   // the video engine is one: one decoder at a time
 
-typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out; } HwDec;
+typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, hw, hh; } HwDec;   // hw, hh: the size when the engine halves it, else 0
 
 static int hw_available(void) {
   static int state = -1;
@@ -122,7 +122,13 @@ static HwDec *hw_open(const AVCodecParameters *par, AVRational time_base, double
   if (!d->bsf && par->extradata_size) { info.v.pCodecSpecificData = (char *)par->extradata; info.v.nCodecSpecificDataLen = par->extradata_size; }
   #define CONF(c) do { c.eOutputPixelFormat = PIX_YV12; c.nDeInterlaceHoldingFrameBufferNum = 2; c.nDisplayHoldingFrameBufferNum = 3; \
     c.nDecodeSmoothFrameBufferNum = 3; c.memops = mem; } while (0)
-  if (v12) { CONF(conf.v12); conf.v12.nAlignStride = 16; } else CONF(conf.v);
+  if (v12) {
+    CONF(conf.v12); conf.v12.nAlignStride = 16;
+    if (par->width / 2 >= 720) {   // shortcut: 720 is the widest H700 screen; pass the real width in if HDMI output matters. The engine halves the picture for free: a quarter of the pixels to copy and scale
+      conf.v12.bScaleDownEn = conf.v12.nHorizonScaleDownRatio = conf.v12.nVerticalScaleDownRatio = 1;   // ratio: a shift, 1 = half
+      d->hw = par->width / 2; d->hh = par->height / 2;
+    }
+  } else CONF(conf.v);
   #undef CONF
   if (InitializeVideoDecoder(d->dec, &info.v, &conf.v) != 0) goto fail;
   return d;
@@ -161,11 +167,12 @@ static int hw_send(HwDec *d, AVPacket *pkt) {
 }
 
 // YV12 from the engine (Y, then V, then U; chroma rows half the luma stride) into a yuv420p frame, cropped.
-static int copy_picture(VideoPicture *p, AVFrame *f) {
+static int copy_picture(HwDec *d, VideoPicture *p, AVFrame *f) {
   int bw = p->nWidth, bh = p->nHeight, stride = p->nLineStride > 0 ? p->nLineStride : bw;
   int x0 = p->nLeftOffset, y0 = p->nTopOffset, x1 = p->nRightOffset, y1 = p->nBottomOffset;
   if (x1 <= x0 || x1 > bw) { x0 = 0; x1 = bw; }
   if (y1 <= y0 || y1 > bh) { y0 = 0; y1 = bh; }
+  if (d->hw) { x0 = y0 = 0; x1 = FFMIN(d->hw, bw); y1 = FFMIN(d->hh, bh); }   // halved: don't trust full-size offsets
   int w = (x1 - x0) & ~1, h = (y1 - y0) & ~1;
   flush_cache(p->pData0, stride * bh * 3 / 2);
   f->format = AV_PIX_FMT_YUV420P; f->width = w; f->height = h;
@@ -186,7 +193,9 @@ static int hw_receive(HwDec *d, AVFrame *f, int eos) {
   if (d->failed) return AVERROR_EXTERNAL;
   for (int tries = 0; tries < 4; tries++) {
     VideoPicture *p = RequestPicture(d->dec, 0);
-    if (p) { int r = copy_picture(p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
+    if (p && !d->out) av_log(NULL, AV_LOG_INFO, "video engine: %dx%d, stride %d, offsets %d %d %d %d\n",
+                             p->nWidth, p->nHeight, p->nLineStride, p->nLeftOffset, p->nTopOffset, p->nRightOffset, p->nBottomOffset);
+    if (p) { int r = copy_picture(d, p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
     int r = DecodeVideoStream(d->dec, eos, 0, 0, 0);
     if (r < 0 || r == R_RESCHANGE) { d->failed = 1; return AVERROR_EXTERNAL; }
     if (r == R_NOBS) return 0;

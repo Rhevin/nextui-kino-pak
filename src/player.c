@@ -293,7 +293,8 @@ int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   mpv_set_option_string(mpv, "vd-lavc-fast", "yes");           // skip bit-exact steps the eye won't miss
   mpv_set_option_string(mpv, "vd-lavc-skiploopfilter", "nonkey");
   mpv_set_option_string(mpv, "framedrop", "decoder+vo");
-  mpv_set_option_string(mpv, "sws-scaler", "fast-bilinear");
+  mpv_set_option_string(mpv, "sws-scaler", "area");   // fast-bilinear skips pixels when it shrinks a 1080p film; bilinear when enlarging
+  mpv_set_option_string(mpv, "sws-fast", "yes");   // without it mpv adds flags that put every pixel through FFmpeg's slowest C code
   mpv_set_option_string(mpv, "sub-auto", "fuzzy");               // film.srt / film.en.srt next to the file
   mpv_set_option_string(mpv, "sub-font-size", "54");   // about mpv's default (55); 46 was small on the 3.5" screen
   // libass is built without fontconfig, so it finds no fonts by itself and text subtitles (.srt, Jellyfin's, and text
@@ -437,6 +438,20 @@ int player_handle(SDL_Event *e) {
 
 static double aspect_target(double fa);
 
+// Screen pixels per logical pixel: 720x480 shows the 1152x768 layout at 0.625. The film is drawn in screen pixels; more
+// would be work the screen can't show.
+static double screen_scale(void) {
+  static double s;
+  if (s) return s;
+  SDL_DisplayMode m;
+  s = 1;
+  if (SDL_GetCurrentDisplayMode(0, &m) == 0 && m.w > 0 && m.h > 0) {
+    if ((m.w > m.h) != (W > H) && W != H) { int t = m.w; m.w = m.h; m.h = t; }   // a panel mounted sideways
+    s = fmin(1, fmin((double)m.w / W, (double)m.h / H));
+  }
+  fprintf(stderr, "video drawn at %.3f of %dx%d\n", s, W, H);
+  return s;
+}
 int player_frame(void) {
   if (!pending) return 0;
   pending = 0;
@@ -451,7 +466,7 @@ int player_frame(void) {
   if (fh > H) { fh = H; fw = (int)(H * ta + .5); }
   // Drawn at the size it is shown, also for videos smaller than the screen (mpv scales them up): subtitles are then
   // drawn pixel for pixel, sharp. Letting SDL scale a smaller frame up made them soft.
-  fw &= ~1; fh &= ~1;
+  fw = (int)(fw * screen_scale() + .5) & ~1; fh = (int)(fh * screen_scale() + .5) & ~1;
   if (!tex || fw != tw || fh != th) {
     if (tex) SDL_DestroyTexture(tex);
     tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGB888, SDL_TEXTUREACCESS_STREAMING, fw, fh);
