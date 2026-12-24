@@ -2094,7 +2094,7 @@ int main(int argc, char **argv) {
   for (int i = 0; i < SDL_NumJoysticks(); i++) if (SDL_IsGameController(i)) SDL_GameControllerOpen(i);
   char mpvdir[1200]; snprintf(mpvdir, sizeof mpvdir, "%s/mpv", pak);
   if (player_init(ren, !shots_dir, mpvdir) != 0) { fprintf(stderr, "mpv failed to start\n"); return 1; }
-  if (is_bench) { int r = bench(argv[2], atof(argv[3])); player_quit(); SDL_Quit(); return r; }
+  if (is_bench) { int r = bench(argv[2], atof(argv[3])); player_quit(); SDL_Quit(); fflush(NULL); _exit(r); }   // _exit: see the end of main
 
   char p[1200]; snprintf(p, sizeof p, "%s/fonts", pak);
   if (!(dot = dot_init(ren, p, DOT_ACCENT_KINO))) { fprintf(stderr, "fonts in %s: %s\n", p, SDL_GetError()); return 1; }
@@ -2217,5 +2217,6 @@ int main(int argc, char **argv) {
   player_quit();   // mpv gone: nothing streams any more
   quit_jellyfin(quit_pos);
   SDL_Quit();
-  return 0;
+  fflush(NULL);
+  _exit(0);   // not return: the H700's CedarC libraries crash in their exit handlers
 }

@@ -1,5 +1,6 @@
-// h264_cedar / hevc_cedar: FFmpeg decoders on the Allwinner video engine of the TrimUI Brick (A133), through the
-// CedarC libraries in /usr/lib, loaded at run time. Copied into FFmpeg's libavcodec by build/deps.sh; mpv picks them
+// h264_cedar / hevc_cedar: FFmpeg decoders on the Allwinner video engine of the TrimUI Brick (A133) and the Anbernic
+// H700, through the CedarC libraries (/usr/lib on the Brick, the pak's cedar-h700 on the H700), loaded at run
+// time. Copied into FFmpeg's libavcodec by build/deps.sh; mpv picks them
 // with --vd=lavc:h264_cedar,lavc:hevc_cedar and falls back to the normal decoders when init fails (no engine,
 // 10-bit, too big). If the engine fails later in a file, this decoder carries on in software itself.
 // The engine part is Tuner's hwdec.c (CedarC 1.3.0 struct layout, checked against the library: memops at byte
@@ -29,11 +30,20 @@ typedef struct { int bScaleDownEn, bRotationEn, bSecOutputEn, nHorizonScaleDownR
 _Static_assert(__builtin_offsetof(VConfig, memops) == 136, "CedarC 1.3 VConfig: memops at 136");
 _Static_assert(__builtin_offsetof(VConfig, veOpsS) == 152, "CedarC 1.3 VConfig: veOpsS at 152");
 _Static_assert(__builtin_offsetof(VConfig, bSetProcInfoEnable) == 180, "CedarC 1.3 VConfig: proc info at 180");
+// CedarC 1.2 (H700, build/cedarc.sh): no nSDWidth/nSDHeight/bAnySizeSD, no lossy fields.
+typedef struct { int bScaleDownEn, bRotationEn, bSecOutputEn, nHorizonScaleDownRatio, nVerticalScaleDownRatio,
+  nSecHorizonScaleDownRatio, nSecVerticalScaleDownRatio, nRotateDegree, bThumbnailMode, eOutputPixelFormat, eSecOutputPixelFormat, bNoBFrames,
+  bDisable3D, bSupportMaf, bDispErrorFrame, nVbvBufferSize, nFrameBufferNum, bSecureosEn, bGpuBufValid, nAlignStride, bIsSoftDecoderFlag,
+  bVirMallocSbm, bSupportPallocBufBeforeDecode, nDeInterlaceHoldingFrameBufferNum, nDisplayHoldingFrameBufferNum, nRotateHoldingFrameBufferNum,
+  nDecodeSmoothFrameBufferNum, bIsTvStream; void *memops; } VConfig12;
+_Static_assert(__builtin_offsetof(VConfig12, memops) == 112, "CedarC 1.2 VConfig: memops at 112");
 typedef struct { char *pData; int nLength; int64_t nPts, nPcr; int bIsFirstPart, bIsLastPart, nID, nStreamIndex, bValid; unsigned bVideoInfoFlag; void *pVideoInfo; } VideoStreamDataInfo;
 typedef struct { int nID, nStreamIndex, ePixelFormat, nWidth, nHeight, nLineStride, nTopOffset, nLeftOffset, nBottomOffset, nRightOffset,
   nFrameRate, nAspectRatio, bIsProgressive, bTopFieldFirst, bRepeatTopField; int64_t nPts, nPcr; char *pData0, *pData1, *pData2, *pData3; } VideoPicture;
 typedef struct { int (*open)(void); int (*open2)(void *, void *); void (*close)(void); int (*total_size)(void); void *(*palloc)(int, void *, void *);
   void *(*palloc_no_cache)(int, void *, void *); void (*pfree)(void *, void *, void *); void (*flush_cache)(void *, int); } ScMemOpsS;
+typedef struct { int (*open)(void); void (*close)(void); int (*total_size)(void); void *(*palloc)(int, void *, void *);
+  void (*pfree)(void *, void *, void *); void (*flush_cache)(void *, int); } ScMemOpsS12;
 enum { FMT_H264 = 0x115, FMT_H265 = 0x116, PIX_YV12 = 4, R_NOFB = 4, R_NOBS = 5, R_RESCHANGE = 6 };
 
 static void (*AddVDPlugin)(void);
@@ -45,8 +55,10 @@ static int (*RequestVideoStreamBuffer)(void *, int, char **, int *, char **, int
 static int (*SubmitVideoStreamData)(void *, VideoStreamDataInfo *, int);
 static VideoPicture *(*RequestPicture)(void *, int);
 static int (*ReturnPicture)(void *, VideoPicture *);
-static ScMemOpsS *(*MemAdapterGetOpsS)(void);
-static ScMemOpsS *mem;
+static void *(*MemAdapterGetOpsS)(void);
+static void *mem;                         // the library's own table, handed back to it
+static void (*flush_cache)(void *, int);
+static int v12;                           // CedarC 1.2: build/cedarc.sh marks its libvdecoder
 static atomic_int busy;   // the video engine is one: one decoder at a time
 
 typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out; } HwDec;
@@ -62,7 +74,11 @@ static int hw_available(void) {
   SYM(RequestVideoStreamBuffer); SYM(SubmitVideoStreamData); SYM(RequestPicture); SYM(ReturnPicture); SYM(MemAdapterGetOpsS);
   #undef SYM
   AddVDPlugin();
-  if (!(mem = MemAdapterGetOpsS()) || mem->open() < 0) return 0;
+  v12 = dlsym(RTLD_DEFAULT, "kino_cedarc_12") != NULL;
+  if (v12 && (access("/dev/cedar_dev", R_OK | W_OK) || access("/dev/ion", R_OK))) return 0;   // 1.2 crashes without them
+  if (!(mem = MemAdapterGetOpsS())) return 0;
+  flush_cache = v12 ? ((ScMemOpsS12 *)mem)->flush_cache : ((ScMemOpsS *)mem)->flush_cache;
+  if ((v12 ? ((ScMemOpsS12 *)mem)->open() : ((ScMemOpsS *)mem)->open()) < 0) return 0;
   state = 1;
   return 1;
 }
@@ -84,6 +100,7 @@ static HwDec *hw_open(const AVCodecParameters *par, AVRational time_base, double
   if (par->bits_per_raw_sample > 8) return NULL;
   if (par->width > 4096 || par->height > 2304) return NULL;
   if (!hw_available()) return NULL;
+  if (h265 && v12) return NULL;   // the 1.2 engine refuses HEVC on the H700
   for (int i = 0, z = 0; !atomic_compare_exchange_strong(&busy, &z, 1); i++, z = 0) {   // a closing decoder: wait a moment
     if (i > 40) return NULL;
     usleep(20000);
@@ -96,14 +113,16 @@ static HwDec *hw_open(const AVCodecParameters *par, AVRational time_base, double
     if (av_bsf_init(d->bsf) < 0) goto fail;
   }
   if (!(d->dec = CreateVideoDecoder())) goto fail;
-  static union { VideoStreamInfo v; char pad[1024]; } info; static union { VConfig v; char pad[4096]; } conf;   // padded: room for fields we don't know
+  static union { VideoStreamInfo v; char pad[1024]; } info; static union { VConfig v; VConfig12 v12; char pad[4096]; } conf;   // padded: room for fields we don't know
   memset(&info, 0, sizeof info); memset(&conf, 0, sizeof conf);
   if (fps <= 0) fps = 25;
   info.v.eCodecFormat = h265 ? FMT_H265 : FMT_H264; info.v.nWidth = par->width; info.v.nHeight = par->height;
   info.v.nFrameRate = (int)(fps * 1000); info.v.nFrameDuration = (int)(1e6 / fps); info.v.bIsFramePackage = 1;
   if (!d->bsf && par->extradata_size) { info.v.pCodecSpecificData = (char *)par->extradata; info.v.nCodecSpecificDataLen = par->extradata_size; }
-  conf.v.eOutputPixelFormat = PIX_YV12; conf.v.nDeInterlaceHoldingFrameBufferNum = 2; conf.v.nDisplayHoldingFrameBufferNum = 3;
-  conf.v.nDecodeSmoothFrameBufferNum = 3; conf.v.memops = mem;
+  #define CONF(c) do { c.eOutputPixelFormat = PIX_YV12; c.nDeInterlaceHoldingFrameBufferNum = 2; c.nDisplayHoldingFrameBufferNum = 3; \
+    c.nDecodeSmoothFrameBufferNum = 3; c.memops = mem; } while (0)
+  if (v12) { CONF(conf.v12); conf.v12.nAlignStride = 16; } else CONF(conf.v);
+  #undef CONF
   if (InitializeVideoDecoder(d->dec, &info.v, &conf.v) != 0) goto fail;
   return d;
 fail:
@@ -147,7 +166,7 @@ static int copy_picture(VideoPicture *p, AVFrame *f) {
   if (x1 <= x0 || x1 > bw) { x0 = 0; x1 = bw; }
   if (y1 <= y0 || y1 > bh) { y0 = 0; y1 = bh; }
   int w = (x1 - x0) & ~1, h = (y1 - y0) & ~1;
-  mem->flush_cache(p->pData0, stride * bh * 3 / 2);
+  flush_cache(p->pData0, stride * bh * 3 / 2);
   f->format = AV_PIX_FMT_YUV420P; f->width = w; f->height = h;
   if (av_frame_get_buffer(f, 32) < 0) return AVERROR(ENOMEM);
   const uint8_t *Y = (const uint8_t *)p->pData0, *V = Y + stride * bh, *U = V + (stride / 2) * (bh / 2);
@@ -160,14 +179,14 @@ static int copy_picture(VideoPicture *p, AVFrame *f) {
   return 0;
 }
 
-// 1: a picture in f; 0: none yet; <0: the engine failed.
-static int hw_receive(HwDec *d, AVFrame *f) {
+// 1: a picture in f; 0: none yet; <0: the engine failed. eos: nothing more will be sent, give out what is held back.
+static int hw_receive(HwDec *d, AVFrame *f, int eos) {
   if (d->in > 120 && d->out == 0) d->failed = 1;   // nothing out after many packets in: not a stream it can do
   if (d->failed) return AVERROR_EXTERNAL;
   for (int tries = 0; tries < 4; tries++) {
     VideoPicture *p = RequestPicture(d->dec, 0);
     if (p) { int r = copy_picture(p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
-    int r = DecodeVideoStream(d->dec, 0, 0, 0, 0);
+    int r = DecodeVideoStream(d->dec, eos, 0, 0, 0);
     if (r < 0 || r == R_RESCHANGE) { d->failed = 1; return AVERROR_EXTERNAL; }
     if (r == R_NOBS) return 0;
   }
@@ -182,7 +201,7 @@ typedef struct {
   AVRational tb;
   double fps;
   AVPacket *pkt;
-  int eof, sw_drain;
+  int eof, sw_drain, drained;
 } CedarCtx;
 
 static int start_hw(AVCodecContext *avctx) {
@@ -242,15 +261,21 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
   CedarCtx *c = avctx->priv_data;
   if (c->sw) return sw_receive(avctx, frame);
   for (int spins = 0; ; spins++) {
-    int r = hw_receive(c->hw, frame);
+    int r = hw_receive(c->hw, frame, c->eof && v12 && !c->hw->tmp->size);   // tmp: a packet still to be sent
     if (r > 0) {
+      c->drained = 0;
       frame->pts = frame->pts < 0 ? AV_NOPTS_VALUE : av_rescale_q(frame->pts, (AVRational){ 1, 1000000 }, c->tb);
       frame->pkt_dts = AV_NOPTS_VALUE;
       frame->sample_aspect_ratio = avctx->sample_aspect_ratio;
       return 0;
     }
     if (r < 0 || spins > 2000) { av_frame_unref(frame); if ((r = start_sw(avctx)) < 0) return r; return sw_receive(avctx, frame); }
-    if (c->eof) return AVERROR_EOF;   // the engine has no drain: the last few pictures may be lost
+    if (c->eof) {   // 1.2 gives out its last pictures when told it's the end; on 1.3 (not tried there) they may be lost
+      if (!v12 || ++c->drained > 20) return AVERROR_EOF;
+      if (c->hw->tmp->size && submit(c->hw, c->hw->tmp) == 0) av_packet_unref(c->hw->tmp);
+      usleep(1000);
+      continue;
+    }
     if (!c->pkt->size) {
       r = ff_decode_get_packet(avctx, c->pkt);
       if (r == AVERROR_EOF) { c->eof = 1; continue; }
@@ -266,7 +291,7 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
 static void cedar_flush(AVCodecContext *avctx) {   // after a seek: start over (the engine has no reset we trust)
   CedarCtx *c = avctx->priv_data;
   av_packet_unref(c->pkt);
-  c->eof = c->sw_drain = 0;
+  c->eof = c->sw_drain = c->drained = 0;
   if (c->sw) { avcodec_flush_buffers(c->sw); return; }
   hw_close(c->hw); c->hw = NULL;
   if (start_hw(avctx) < 0) start_sw(avctx);
@@ -283,7 +308,7 @@ static av_cold int cedar_close(AVCodecContext *avctx) {
 
 #define CEDAR_DEC(NAME, LONG, ID) \
   const FFCodec ff_##NAME##_cedar_decoder = { \
-    .p.name = #NAME "_cedar", .p.long_name = NULL_IF_CONFIG_SMALL("Allwinner video engine " LONG " (TrimUI Brick)"), \
+    .p.name = #NAME "_cedar", .p.long_name = NULL_IF_CONFIG_SMALL("Allwinner video engine " LONG), \
     .p.type = AVMEDIA_TYPE_VIDEO, .p.id = ID, .priv_data_size = sizeof(CedarCtx), \
     .init = cedar_init, FF_CODEC_RECEIVE_FRAME_CB(cedar_receive_frame), .flush = cedar_flush, .close = cedar_close, \
     .p.capabilities = AV_CODEC_CAP_DELAY | AV_CODEC_CAP_AVOID_PROBING, .caps_internal = FF_CODEC_CAP_INIT_CLEANUP, \

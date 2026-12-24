@@ -2,6 +2,10 @@
 
 Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jellyfin.org) server on your home network. Supports the TrimUI Brick, TrimUI Smart Pro (`tg5040`) and Anbernic RGxx H700 handhelds (`h700`). Drawn with [Dot](https://github.com/evolver79/nextui-dotui).
 
+> **This is a fork** of [evolver79/nextui-kino-pak](https://github.com/evolver79/nextui-kino-pak) that adds H.264 hardware decoding on the Anbernic H700 (made for the RG SP on BaseOS) and updates the bundled libraries. For everything else, use the original.
+>
+> There are no ready-made paks here: the H700 build needs Allwinner's CedarC libraries, which are partly closed and have no clear licence to pass on. `./package.sh` fetches them from a pinned commit and builds a pak for your own device.
+
 <p>
 <img src="docs/screens/browse-series.png" width="49%" alt="Browsing a series">
 <img src="docs/screens/local-grid.png" width="49%" alt="Cover grid">
@@ -15,12 +19,12 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Jellyfin:** auto-discovers your server (or asks for its address when it can't find it) and signs in with Quick Connect. Supports Continue watching, Next up, cover grids, direct play or automatic transcoding, progress sync, Up next countdown, and Skip intro/recap/credits.
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), brightness, contrast and deinterlacing.
-- **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`), with software decoding on H700. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
+- **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`); on H700 H.264 in hardware and HEVC in software. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
 
 ## Install
 
-- **Pak Store:** install **Kino** under Tools.
-- **Manual:** download `Kino.pak.zip` from [Releases](../../releases) and unzip it into `Tools/tg5040/Kino.pak/` (TrimUI) or `Tools/h700/Kino.pak/` (Anbernic H700) on your SD card.
+- **Pak Store:** has the original Kino, without H700 hardware decoding. Updating there replaces this build.
+- **This fork:** build it (below) and unzip `dist/Kino.pak.zip` into `Tools/tg5040/Kino.pak/` (TrimUI) or `Tools/h700/Kino.pak/` (Anbernic H700) on your SD card.
 
 Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse the rest of the card). Settings, resume positions and cache are stored in `.userdata/<platform>/Kino/`.
 
@@ -50,10 +54,10 @@ Open an [issue](https://github.com/evolver79/nextui-kino-pak/issues) and attach 
 
 ## Build
 
-Requires Docker (x86_64 Debian bullseye cross-compiling to arm64):
+Requires Docker (x86_64 Debian bullseye cross-compiling to arm64) or, on Apple silicon, Apple's `container` (native arm64; the only one this fork has been tested with):
 
 ```sh
-git clone --recursive https://github.com/evolver79/nextui-kino-pak.git
+git clone --recursive https://github.com/Rhevin/nextui-kino-pak.git
 cd nextui-kino-pak
 build/build.sh    # builds static deps once, then build/out/kino
 package.sh        # builds dist/Kino.pak.zip

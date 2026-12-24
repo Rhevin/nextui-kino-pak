@@ -2,12 +2,13 @@
 # Runs inside the build container: builds FreeType, FriBidi, HarfBuzz, libass, FFmpeg and libmpv as static libraries into
 # build/out/prefix. Each library is built once; delete build/out/prefix/.<name> to build it again.
 set -e
+PART=$1   # text (FreeType to SDL2_ttf), ffmpeg, or mpv (last: it needs both)
 P=/w/build/out/prefix
-S=/w/build/out/src
+S=/tmp/src   # in the container: a shared folder is slow, and sed -i fails there
 mkdir -p $P $S
-export PKG_CONFIG_PATH=$P/lib/pkgconfig PKG_CONFIG="pkg-config --static" CFLAGS="-O2 -fPIC" CXXFLAGS="-O2 -fPIC"
-J=-j8
-CROSS=/tmp/aarch64.ini
+export PKG_CONFIG_PATH=$P/lib/pkgconfig PKG_CONFIG="pkg-config --static" CFLAGS="-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2" CXXFLAGS="-O2 -fPIC -fstack-protector-strong -D_FORTIFY_SOURCE=2"
+J=-j6; [ "$PART" = text ] && J=-j4   # text and ffmpeg run side by side: more runs out of memory
+CROSS=/tmp/aarch64.$PART.ini
 cat > "$CROSS" <<'EOF'
 [binaries]
 c = 'aarch64-linux-gnu-gcc'
@@ -22,37 +23,43 @@ cpu = 'aarch64'
 endian = 'little'
 EOF
 
-unpack() { rm -rf $S/$1 && tar xf /w/deps/$2 -C $S; }
+unpack() { rm -rf $S/$1 && tar --no-same-owner -xf /w/deps/$2 -C $S; }
 
-if [ ! -f $P/.freetype ]; then
-  unpack freetype-2.13.2 freetype-2.13.2.tar.xz && cd $S/freetype-2.13.2
+if [ "$PART" = text ] && [ ! -f $P/.freetype ]; then
+  unpack freetype-2.15.0 freetype-2.15.0.tar.xz && cd $S/freetype-2.15.0
   ./configure -q --host=aarch64-linux-gnu --prefix=$P --disable-shared --enable-static --with-zlib=no --with-bzip2=no --with-png=no \
     --with-harfbuzz=no --with-brotli=no >/dev/null
   make -s $J >/dev/null && make -s install >/dev/null && touch $P/.freetype
 fi
 
-if [ ! -f $P/.fribidi ]; then
-  unpack fribidi-1.0.13 fribidi-1.0.13.tar.xz && cd $S/fribidi-1.0.13
+if [ "$PART" = text ] && [ ! -f $P/.fribidi ]; then
+  unpack fribidi-1.0.18 fribidi-1.0.18.tar.xz && cd $S/fribidi-1.0.18
   meson setup build --cross-file "$CROSS" --prefix=$P --libdir=lib --default-library=static -Ddocs=false -Dbin=false -Dtests=false >/dev/null
-  ninja -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.fribidi
+  ninja $J -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.fribidi
 fi
 
-if [ ! -f $P/.harfbuzz ]; then
-  unpack harfbuzz-8.3.0 harfbuzz-8.3.0.tar.xz && cd $S/harfbuzz-8.3.0
+if [ "$PART" = text ] && [ ! -f $P/.harfbuzz ]; then
+  unpack harfbuzz-15.2.0 harfbuzz-15.2.0.tar.xz && cd $S/harfbuzz-15.2.0
   meson setup build --cross-file "$CROSS" --prefix=$P --libdir=lib --default-library=static --auto-features=disabled -Dfreetype=enabled \
     -Dtests=disabled -Ddocs=disabled -Dutilities=disabled >/dev/null
-  ninja -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.harfbuzz
+  ninja $J -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.harfbuzz
 fi
 
-if [ ! -f $P/.libass ]; then
-  unpack libass-0.15.2 libass-0.15.2.tar.xz && cd $S/libass-0.15.2
+if [ "$PART" = text ] && [ ! -f $P/.libass ]; then
+  unpack libass-0.17.5 libass-0.17.5.tar.xz && cd $S/libass-0.17.5
   ./configure -q --host=aarch64-linux-gnu --prefix=$P --disable-shared --enable-static --disable-fontconfig \
     --disable-require-system-font-provider --disable-asm >/dev/null
   make -s $J >/dev/null && make -s install >/dev/null && touch $P/.libass
 fi
 
-if [ ! -f $P/.ffmpeg ]; then
-  unpack ffmpeg-5.1.4 ffmpeg-5.1.4.tar.xz && cd $S/ffmpeg-5.1.4
+if [ "$PART" = text ] && [ ! -f $P/.sdl_ttf ]; then
+  unpack SDL2_ttf-2.24.0 SDL2_ttf-2.24.0.tar.gz && cd $S/SDL2_ttf-2.24.0
+  ./configure -q --host=aarch64-linux-gnu --prefix=$P --disable-shared --enable-static --disable-freetype-builtin --disable-harfbuzz >/dev/null
+  make -s $J libSDL2_ttf.la >/dev/null && make -s install-libLTLIBRARIES install-libSDL2_ttfincludeHEADERS >/dev/null && touch $P/.sdl_ttf
+fi
+
+if [ "$PART" = ffmpeg ] && [ ! -f $P/.ffmpeg ]; then
+  unpack ffmpeg-5.1.11 ffmpeg-5.1.11.tar.xz && cd $S/ffmpeg-5.1.11
   # Kino's decoders on the Brick's video engine (src/cedar): after FFmpeg's own, so those stay the default.
   cp /w/src/cedar/cedardec.c libavcodec/
   sed -i '0,/^\/\* external libraries \*\//s//extern const FFCodec ff_h264_cedar_decoder;\nextern const FFCodec ff_hevc_cedar_decoder;\n&/' libavcodec/allcodecs.c
@@ -63,16 +70,16 @@ if [ ! -f $P/.ffmpeg ]; then
     --enable-cross-compile --arch=aarch64 --target-os=linux --cross-prefix=aarch64-linux-gnu- --pkg-config=pkg-config \
     --disable-programs --disable-doc --disable-debug --disable-encoders --disable-muxers --disable-devices \
     --disable-hwaccels --disable-vaapi --disable-vdpau --disable-xlib --disable-libxcb --disable-sdl2 \
-    --disable-iconv --disable-lzma --disable-bzlib --enable-network --enable-zlib >/dev/null
+    --disable-iconv --disable-lzma --disable-bzlib --enable-network --enable-zlib --extra-cflags="$CFLAGS" >/dev/null
   make -s $J >/dev/null && make -s install >/dev/null && touch $P/.ffmpeg
 fi
 
-if [ ! -f $P/.mpv ]; then
+if [ "$PART" = mpv ] && [ ! -f $P/.mpv ]; then
   unpack mpv-0.35.1 mpv-0.35.1.tar.gz && cd $S/mpv-0.35.1
   # libmpv only; video comes out through the software render API, sound through SDL2 (which the Brick has).
   meson setup build --cross-file "$CROSS" --prefix=$P --libdir=lib --default-library=static --auto-features=disabled \
     -Dlibmpv=true -Dcplayer=false -Dbuild-date=false -Dmanpage-build=disabled -Dhtml-build=disabled \
     -Dpdf-build=disabled -Dsdl2=enabled -Dsdl2-audio=enabled -Dzlib=enabled -Diconv=disabled -Dgl=disabled -Dvulkan=disabled -Dlua=disabled -Djavascript=disabled
-  ninja -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.mpv
+  ninja $J -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.mpv
 fi
-echo deps ok
+echo "$PART ok"
