@@ -23,16 +23,20 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 ## H700 benchmark
 
-Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps, one run each with `kino --bench`:
+Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps (240 frames), one run each with `kino --bench`. CPU: 100% = one core.
 
-| Clip | Decoder | Frames shown per second | CPU (100% = one core) |
-|---|---|---|---|
-| 480p H.264 | hardware | 24 | 116% |
-| 1080p H.264 | hardware | 19 | 120% |
-| 1080p H.264 | software, for comparison | 18 | 184% |
-| 720p HEVC | software | 22 | 166% |
+| Clip | Decoder | Frames shown, v1.3.1-h700.1 | Frames shown, now | CPU, v1.3.1-h700.1 | CPU, now |
+|---|---|---|---|---|---|
+| 480p H.264 | hardware | 239 | 239 | 98% | 23% |
+| 1080p H.264 | hardware | 192 | 239 | 120% | 25% |
+| 720p HEVC | software | 220 | 239 | 167% | 76% |
 
-1080p isn't fully smooth yet. The video engine alone decoded a 1080p clip at 119 fps in a separate test, so the limit is most likely what comes after it: copying, scaling and drawing on the CPU. For the smoothest playback on the 720×480 screen, use 480p H.264.
+What changed:
+
+- The film goes to the GPU as it was decoded (YUV), and the GPU makes the colours and the size. HDR and full-range HD films still take the old way, through the CPU.
+- The video engine halves 1080p before the CPU touches it.
+- Where the CPU still scales, it scales to the screen's own size (720×480), not the 1152×768 layout size.
+- The menus and a paused film are redrawn 10 times a second when nothing moves, not 60.
 
 ## Install
 
