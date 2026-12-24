@@ -23,19 +23,20 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 ## H700 benchmark
 
-Anbernic RG SP, BaseOS 1.7.2 with NextUI, test clips at 24 fps, one run each with `kino --bench` (10 seconds; 7 for "now"). CPU: 100% = one core.
+Anbernic RG SP, BaseOS 1.7.2 with NextUI, test clips at 24 fps, one run each with `kino --bench` (10 seconds; 7 from h700.3 on). CPU: 100% = one core.
 
-| Clip | Decoder | CPU, v1.3.1-h700.1 | CPU, v1.3.1-h700.2 | CPU, now |
-|---|---|---|---|---|
-| 480p H.264 | hardware | 98% | 23% | 12% |
-| 480p H.264, subtitles on | hardware | not measured | 42% | 14% |
-| 1080p H.264 | hardware | 120%, dropping frames | 25% | 12% |
-| 720p HEVC | hardware (h700.1: software) | 167%, dropping frames | 33% | 12% |
-| 1080p HEVC | hardware (h700.1: software) | not measured | 26% | 12% |
-| 1080p HEVC 10-bit | hardware (h700.1: software) | not measured | 26% | 12% |
+| Clip | Decoder | CPU, v1.3.1-h700.1 | CPU, v1.3.1-h700.2 | CPU, v1.3.1-h700.3 | CPU, now |
+|---|---|---|---|---|---|
+| 480p H.264 | hardware | 98% | 23% | 12% | 9% |
+| 480p H.264, subtitles on | hardware | not measured | 42% | 14% | 11% |
+| 1080p H.264 | hardware | 120%, dropping frames | 25% | 12% | not measured |
+| 720p HEVC | hardware (h700.1: software) | 167%, dropping frames | 33% | 12% | not measured |
+| 1080p HEVC | hardware (h700.1: software) | not measured | 26% | 12% | not measured |
+| 1080p HEVC 10-bit | hardware (h700.1: software) | not measured | 26% | 12% | not measured |
 
 What changed:
 
+- Sound goes straight to ALSA. SDL woke the CPU 945 times a second to ask the sound card whether there was room; ALSA about 25 times.
 - The GPU reads the decoded picture where the video engine left it (a dma-buf, `src/gpu.c`); before, the CPU copied every frame three times. Subtitles are a layer of their own, sent to the GPU only when they change, and have an outline instead of a black box. Picture filters, brightness and contrast, HDR, and films decoded in software still go through the CPU.
 - HEVC decodes on the video engine. Allwinner's library refuses HEVC on the H700 because it doesn't list that chip's version; Kino reports the version of a chip it does list (`src/cedar/cedardec.c`). All 120 frames of the 8-bit 720p test were identical to software decoding. 10-bit films come out as 8-bit.
 - The GPU makes the colours and the size.
@@ -64,7 +65,8 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 | **L1 / R1** | Page up / down | Cycle picture filter |
 | **L2 / R2** | | Cycle aspect mode |
 | **SELECT** | Sort covers | Toggle subtitles |
-| **MENU** | Quit | Quit (saves position) |
+| **MENU** (short press) | Quit | Quit (saves position) |
+| **MENU + volume** | Screen brightness (NextUI) | Screen brightness (NextUI) |
 
 In Options, **L1 / R1** switch tabs and **X** opens the button guide.
 
