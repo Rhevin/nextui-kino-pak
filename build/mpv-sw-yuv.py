@@ -43,3 +43,64 @@ sub('''        if (mp_sws_scale(p->sws, &dst, &src) < 0) {''', '''        if (ds
             mp_image_copy(&dst, &src);
         } else if (mp_sws_scale(p->sws, &dst, &src) < 0) {''')
 open(p, 'w').write(s)
+# "direct": nothing is drawn. The caller gets the frame itself, for the GPU, and the subtitles as a picture of their own.
+s = open(p).read()
+sub('#include "sub/osd.h"\n', '#include "sub/osd.h"\n#include "sub/draw_bmp.h"\n#include "video/mp_image.h"\n')
+sub('    bool anything_changed;\n};\n', '''    bool anything_changed;
+    struct mp_draw_sub_cache *subs;
+};
+
+// the same in Kino's src/kino.h
+struct kino_direct {
+    int w, h, stride[3];
+    const unsigned char *data[3];
+    void *ref;                      // kino_direct_free() when done with the frame
+    const unsigned char *subs;      // BGRA, alpha already multiplied in, the size asked for; NULL: none now
+    int subs_stride, changed, x0, y0, x1, y1, cx0, cy0, cx1, cy1;   // where there is anything, and what changed
+};
+void kino_direct_free(void *ref);
+void kino_direct_free(void *ref) { talloc_free(ref); }
+
+static int render_direct(struct render_backend *ctx, struct kino_direct *d, struct vo_frame *frame)
+{
+    struct priv *p = ctx->priv;
+    struct mp_image *img = frame->current;
+    *d = (struct kino_direct){0};
+    if (!img || img->imgfmt != IMGFMT_420P || p->src_rc.x0 || p->src_rc.y0 ||
+        p->src_rc.x1 != img->w || p->src_rc.y1 != img->h)
+        return MPV_ERROR_UNSUPPORTED;
+    d->ref = mp_image_new_ref(img);
+    if (!d->ref)
+        return MPV_ERROR_NOMEM;
+    d->w = img->w;
+    d->h = img->h;
+    for (int n = 0; n < 3; n++) {
+        d->data[n] = img->planes[n];
+        d->stride[n] = img->stride[n];
+    }
+    if (!p->osd)
+        return 0;
+    struct sub_bitmap_list *list = osd_render(p->osd, p->osd_rc, img->pts, 0, mp_draw_sub_formats);
+    if (!p->subs)
+        p->subs = mp_draw_sub_alloc(p, ctx->global);
+    struct mp_rect act = {0}, mod = {0};
+    int num_act = 0, num_mod = 0;
+    struct mp_image *ov = mp_draw_sub_overlay(p->subs, list, &act, 1, &num_act, &mod, 1, &num_mod);
+    if (ov && num_act) {
+        d->subs = ov->planes[0];
+        d->subs_stride = ov->stride[0];
+        d->x0 = act.x0; d->y0 = act.y0; d->x1 = act.x1; d->y1 = act.y1;
+    }
+    if (ov && num_mod) {
+        d->changed = 1;
+        d->cx0 = mod.x0; d->cy0 = mod.y0; d->cx1 = mod.x1; d->cy1 = mod.y1;
+    }
+    talloc_free(list);
+    return 0;
+}
+''')
+sub('''    char *prev_fmt = mp_imgfmt_to_name(''', '''    if (strcmp(fmt, "direct") == 0)
+        return render_direct(ctx, ptr, frame);
+
+    char *prev_fmt = mp_imgfmt_to_name(''')
+open(p, 'w').write(s)

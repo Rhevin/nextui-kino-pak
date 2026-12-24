@@ -98,8 +98,20 @@ int player_buffering(void);                // -1 playing; 0-100 buffered before 
 double player_cache_secs(void);
 long player_net_speed(void);               // bytes/s arriving (mpv's figure: it keeps its last value in an outage)
 double player_cache_end(void);             // the film time read ahead to; moving on = data arriving            // film read ahead, s (-1 unknown)
+// A decoded picture as the video engine left it, and the subtitles over it (build/mpv-sw-yuv.py fills it in).
+typedef struct {
+  int w, h, stride[3];
+  const unsigned char *data[3];
+  void *ref;
+  const unsigned char *subs;
+  int subs_stride, changed, x0, y0, x1, y1, cx0, cy0, cx1, cy1;
+} KinoDirect;
+void gpu_init(SDL_Renderer *r);
+int gpu_direct(void);                      // 1: the GPU can read the video engine's pictures
+int gpu_takes(const KinoDirect *p, int bt709, int full);   // 1: gpu_draw can draw it
+void gpu_draw(const KinoDirect *p, int bt709, int full, const SDL_Rect *src, const SDL_Rect *dst);
 int player_frame(void);                    // renders a new frame into the texture if there is one; 1 = new
-SDL_Texture *player_texture(SDL_Rect *src, SDL_Rect *dst);   // the part to draw (black bars cut) and where, with the aspect
+int player_draw(SDL_Rect *dst);            // draws the picture (black bars cut) and says where, with the aspect; 0: none yet
 double player_pos(void), player_duration(void);
 int player_paused(void);
 void player_pause(int on);

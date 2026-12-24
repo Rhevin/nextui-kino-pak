@@ -7,6 +7,7 @@
 // 136, VE ops at 152, proc info at 180).
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -62,7 +63,60 @@ static void (*flush_cache)(void *, int);
 static int v12;                           // CedarC 1.2: build/cedarc.sh marks its libvdecoder
 static atomic_int busy;   // the video engine is one: one decoder at a time
 
-typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, hw, hh; } HwDec;   // hw, hh: the size when the engine halves it, else 0
+// Pictures handed out where the engine left them (cedar_direct, set by src/gpu.c: the GPU reads them there). The frame's
+// last reference may go on any thread, and after the decoder has closed: it only puts the picture on this list, and
+// the decoder gives it back to the engine on its own thread. kino_ion_hold (build/cedar-ion.py) keeps the memory.
+atomic_int cedar_direct;
+static int (*kino_ion_hold)(void *);
+static void (*kino_ion_release)(void *);
+enum { HOLD = 12, HOLD_MAX = HOLD - 2 };   // pictures the engine may have out; beyond HOLD_MAX they are copied
+typedef struct { pthread_mutex_t lock; int refs, open, nback; unsigned serial; VideoPicture *back[HOLD]; } Pool;
+typedef struct { Pool *pool; VideoPicture *pic; void *mem; } Held;
+static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct { const void *mem; int fd, n; unsigned serial; } out_now[4 * HOLD];   // what is out, for cedar_dmabuf()
+
+// The dma-buf behind a frame's brightness plane, -1 if it isn't one of the engine's. serial: another decoder, other buffers.
+int cedar_dmabuf(const void *y, unsigned *serial);
+int cedar_dmabuf(const void *y, unsigned *serial) {
+  int fd = -1;
+  pthread_mutex_lock(&out_lock);
+  for (int i = 0; i < FF_ARRAY_ELEMS(out_now); i++) if (out_now[i].n && out_now[i].mem == y) { fd = out_now[i].fd; *serial = out_now[i].serial; break; }
+  pthread_mutex_unlock(&out_lock);
+  return fd;
+}
+static int out_add(const void *mem, int fd, unsigned serial) {
+  int at = -1;
+  pthread_mutex_lock(&out_lock);
+  for (int i = 0; i < FF_ARRAY_ELEMS(out_now); i++) {
+    if (out_now[i].n && out_now[i].mem == mem) { at = i; break; }
+    if (!out_now[i].n && at < 0) at = i;
+  }
+  if (at >= 0) { out_now[at].mem = mem; out_now[at].fd = fd; out_now[at].serial = serial; out_now[at].n++; }
+  pthread_mutex_unlock(&out_lock);
+  return at;
+}
+static void out_del(const void *mem) {
+  pthread_mutex_lock(&out_lock);
+  for (int i = 0; i < FF_ARRAY_ELEMS(out_now); i++) if (out_now[i].n && out_now[i].mem == mem) { out_now[i].n--; break; }
+  pthread_mutex_unlock(&out_lock);
+}
+static void pool_unref(Pool *p) {   // called locked
+  int last = --p->refs == 0;
+  pthread_mutex_unlock(&p->lock);
+  if (last) { pthread_mutex_destroy(&p->lock); av_free(p); }
+}
+static void held_free(void *opaque, uint8_t *data) {
+  (void)data;
+  Held *h = opaque; Pool *p = h->pool;
+  out_del(h->mem);
+  kino_ion_release(h->mem);
+  pthread_mutex_lock(&p->lock);
+  if (p->open) p->back[p->nback++] = h->pic;   // never full: at most HOLD_MAX are out
+  pool_unref(p);
+  av_free(h);
+}
+
+typedef struct { void *dec; Pool *pool; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, hw, hh; } HwDec;   // hw, hh: the size when the engine halves it, else 0
 
 // The 1.2 engine library does HEVC only on the versions it lists. The H700's is not listed, but decodes HEVC exactly as
 // 31010 does (checked frame by frame against software), so that is what the library is told, for HEVC only.
@@ -92,6 +146,10 @@ static int hw_available(void) {
     if (!t || !t[VE_OPS_VERSION]) return 0;
     real_version = (uint64_t (*)(void *))t[VE_OPS_VERSION]; t[VE_OPS_VERSION] = (void *)ve_version;
   }
+  if (v12) {
+    *(void **)&kino_ion_hold = dlsym(RTLD_DEFAULT, "kino_ion_hold");
+    *(void **)&kino_ion_release = dlsym(RTLD_DEFAULT, "kino_ion_release");
+  }
   if (!(mem = MemAdapterGetOpsS())) return 0;
   flush_cache = v12 ? ((ScMemOpsS12 *)mem)->flush_cache : ((ScMemOpsS *)mem)->flush_cache;
   if ((v12 ? ((ScMemOpsS12 *)mem)->open() : ((ScMemOpsS *)mem)->open()) < 0) return 0;
@@ -101,6 +159,12 @@ static int hw_available(void) {
 
 static void hw_close(HwDec *d) {
   if (!d) return;
+  if (d->pool) {
+    pthread_mutex_lock(&d->pool->lock);
+    d->pool->open = 0;
+    for (int i = 0; i < d->pool->nback; i++) ReturnPicture(d->dec, d->pool->back[i]);
+    pool_unref(d->pool);
+  }
   if (d->dec) DestroyVideoDecoder(d->dec);
   av_bsf_free(&d->bsf); av_packet_free(&d->tmp);
   av_free(d);
@@ -139,7 +203,13 @@ static HwDec *hw_open(const AVCodecParameters *par, AVRational time_base, double
   #define CONF(c) do { c.eOutputPixelFormat = PIX_YV12; c.nDeInterlaceHoldingFrameBufferNum = 2; c.nDisplayHoldingFrameBufferNum = 3; \
     c.nDecodeSmoothFrameBufferNum = 3; c.memops = mem; } while (0)
   if (v12) {
-    CONF(conf.v12); conf.v12.nAlignStride = 16;
+    CONF(conf.v12); conf.v12.nAlignStride = 32;   // the GPU takes a picture only with its colour rows on 16
+    if (atomic_load(&cedar_direct) && kino_ion_hold && kino_ion_release && par->width <= 1920 && par->height <= 1088 && (d->pool = av_mallocz(sizeof *d->pool))) {
+      static unsigned serial;
+      pthread_mutex_init(&d->pool->lock, NULL);
+      d->pool->refs = d->pool->open = 1; d->pool->serial = ++serial;
+      conf.v12.nDisplayHoldingFrameBufferNum = HOLD;
+    }
     if (par->width / 2 >= 720) {   // shortcut: 720 is the widest H700 screen; pass the real width in if HDMI output matters. The engine halves the picture for free: a quarter of the pixels to copy and scale
       conf.v12.bScaleDownEn = conf.v12.nHorizonScaleDownRatio = conf.v12.nVerticalScaleDownRatio = 1;   // ratio: a shift, 1 = half
       d->hw = par->width / 2; d->hh = par->height / 2;
@@ -182,6 +252,34 @@ static int hw_send(HwDec *d, AVPacket *pkt) {
   return r == AVERROR(EAGAIN) ? 0 : r;   // EAGAIN here: kept in tmp for next time
 }
 
+// The engine's picture as it is, for the GPU. 0: not possible for this one, copy it.
+static int direct_picture(HwDec *d, VideoPicture *p, AVFrame *f) {
+  Pool *pool = d->pool;
+  int stride = p->nLineStride, bh = p->nHeight, w = d->hw ? d->hw : p->nRightOffset, h = d->hw ? d->hh : p->nBottomOffset;
+  if (!pool || !atomic_load(&cedar_direct) || stride <= 0 || stride % 32 || (bh & 1) || w <= 0 || h <= 0 || w > stride || h > bh ||
+      (!d->hw && (p->nLeftOffset || p->nTopOffset))) return 0;
+  pthread_mutex_lock(&pool->lock);
+  int out = pool->refs - 1 + pool->nback;
+  pthread_mutex_unlock(&pool->lock);
+  if (out >= HOLD_MAX) return 0;
+  Held *held = av_mallocz(sizeof *held);
+  if (!held) return 0;
+  int fd = kino_ion_hold(p->pData0), size = stride * bh * 3 / 2;
+  if (fd < 0) { av_free(held); return 0; }
+  *held = (Held){ pool, p, p->pData0 };
+  if (out_add(p->pData0, fd, pool->serial) < 0 || !(f->buf[0] = av_buffer_create((uint8_t *)p->pData0, size, held_free, held, AV_BUFFER_FLAG_READONLY))) {
+    out_del(p->pData0); kino_ion_release(p->pData0); av_free(held);
+    return 0;
+  }
+  pthread_mutex_lock(&pool->lock); pool->refs++; pthread_mutex_unlock(&pool->lock);
+  flush_cache(p->pData0, size);   // the CPU still reads some of it: black bars, the accent colour, filters
+  f->format = AV_PIX_FMT_YUV420P; f->width = w & ~1; f->height = h & ~1;
+  f->data[0] = (uint8_t *)p->pData0; f->data[2] = f->data[0] + stride * bh; f->data[1] = f->data[2] + stride / 2 * (bh / 2);
+  f->linesize[0] = stride; f->linesize[1] = f->linesize[2] = stride / 2;
+  f->pts = p->nPts;
+  return 1;
+}
+
 // YV12 from the engine (Y, then V, then U; chroma rows half the luma stride) into a yuv420p frame, cropped.
 static int copy_picture(HwDec *d, VideoPicture *p, AVFrame *f) {
   int bw = p->nWidth, bh = p->nHeight, stride = p->nLineStride > 0 ? p->nLineStride : bw;
@@ -208,9 +306,15 @@ static int hw_receive(HwDec *d, AVFrame *f, int eos) {
   if (d->in > 120 && d->out == 0) d->failed = 1;   // nothing out after many packets in: not a stream it can do
   if (d->failed) return AVERROR_EXTERNAL;
   for (int tries = 0; tries < 4; tries++) {
+    if (d->pool) {
+      pthread_mutex_lock(&d->pool->lock);
+      while (d->pool->nback) ReturnPicture(d->dec, d->pool->back[--d->pool->nback]);
+      pthread_mutex_unlock(&d->pool->lock);
+    }
     VideoPicture *p = RequestPicture(d->dec, 0);
     if (p && !d->out) av_log(NULL, AV_LOG_INFO, "video engine: %dx%d, stride %d, offsets %d %d %d %d\n",
                              p->nWidth, p->nHeight, p->nLineStride, p->nLeftOffset, p->nTopOffset, p->nRightOffset, p->nBottomOffset);
+    if (p && direct_picture(d, p, f)) { d->out++; return 1; }
     if (p) { int r = copy_picture(d, p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
     int r = DecodeVideoStream(d->dec, eos, 0, 0, 0);
     if (r < 0 || r == R_RESCHANGE) { d->failed = 1; return AVERROR_EXTERNAL; }

@@ -14,6 +14,10 @@ static mpv_handle *mpv;
 static mpv_render_context *rctx;
 static SDL_Renderer *ren;
 static SDL_Texture *tex;
+static SDL_Texture *subs_tex;                // the subtitles, when the GPU has the picture itself
+static KinoDirect held[3];                   // the picture shown, and the two before: the GPU may still be at them
+static int direct, direct_709, direct_full, sw, sh;   // sw, sh: subs_tex's size
+void kino_direct_free(void *ref);            // build/mpv-sw-yuv.py
 static int tw, th, active, pending, stopping, frames, deint_checked;
 // A file mpv has open (start to end), and how many "stopped" ends to ignore: opening a file while one is open (a
 // reconnect asks the server for a fresh stream and opens it over the old) makes mpv end the old one with STOP, which
@@ -299,6 +303,7 @@ static double screen_scale(void) {
 }
 int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   ren = r;
+  gpu_init(r);
   ev_mpv = SDL_RegisterEvents(2); ev_redraw = ev_mpv + 1;
   mpv = mpv_create();
   if (!mpv) return -1;
@@ -324,11 +329,8 @@ int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   mpv_set_option_string(mpv, "sub-font-provider", "none");
   mpv_set_option_string(mpv, "sub-ass-use-video-data", "none");   // ASS subtitles (MKV, Jellyfin) keep their shape when 4:3/16:9/Stretch reshape the picture
   mpv_set_option_string(mpv, "sub-font", "Noto Sans");
-  // A black box behind the text (75 %: a little of the picture shows through), easier to read than an outline alone
-  // over a busy picture; the border size is the box's padding
-  mpv_set_option_string(mpv, "sub-back-color", "#C0000000");
-  mpv_set_option_string(mpv, "sub-border-size", "6");
-  mpv_set_option_string(mpv, "sub-border-style", "background-box");
+  // White with a black outline, no box behind it: readable over a bright picture, and nothing of the film is hidden
+  mpv_set_option_string(mpv, "sub-border-size", "3");
   mpv_set_option_string(mpv, "osd-level", "0");
   mpv_set_option_string(mpv, "input-default-bindings", "no");
   mpv_set_option_string(mpv, "terminal", "no");   // mpv's messages come as events instead: written out with keys hidden
@@ -381,7 +383,8 @@ void player_quit(void) {
     if (!SDL_AtomicGet(&freed)) fprintf(stderr, "mpv didn't close in 3 s: left as it is\n");
   }
   if (tex) SDL_DestroyTexture(tex);
-  tex = NULL;
+  if (subs_tex) SDL_DestroyTexture(subs_tex);
+  tex = subs_tex = NULL;
 }
 
 void player_add_sub(const char *url, const char *title, const char *lang) {
@@ -472,9 +475,8 @@ static int gpu_colours(SDL_YUV_CONVERSION_MODE *mode) {
   return can;
 }
 // The accent colour of a YUV frame, from a 64x36 sample of it.
-static Uint32 accent_of_yuv(const unsigned char *y, int pitch, int w, int h) {
+static Uint32 accent_of_yuv(const unsigned char *y, const unsigned char *u, const unsigned char *v, int pitch, int w, int h) {
   static unsigned char buf[36][64][4];
-  const unsigned char *u = y + pitch * h, *v = u + pitch / 2 * (h / 2);
   for (int j = 0; j < 36; j++) for (int i = 0; i < 64; i++) {
     int sy = j * h / 36, sx = i * w / 64, k = sy / 2 * (pitch / 2) + sx / 2;
     int l = 298 * (y[sy * pitch + sx] - 16) + 128, b = u[k] - 128, r = v[k] - 128;
@@ -482,6 +484,46 @@ static Uint32 accent_of_yuv(const unsigned char *y, int pitch, int w, int h) {
     for (int n = 0; n < 3; n++) buf[j][i][n] = c[n] < 0 ? 0 : c[n] > 255 ? 255 : c[n];
   }
   return media_accent_of(buf[0][0], 64, 36, 64 * 4, 1);
+}
+// A new picture to hold on to (NULL: none): the oldest goes back to the decoder.
+static void hold(const KinoDirect *p) {
+  if (held[2].ref) kino_direct_free(held[2].ref);
+  held[2] = held[1]; held[1] = held[0];
+  held[0] = p ? *p : (KinoDirect){ 0 };
+}
+// The picture straight from the video engine to the GPU, with the subtitles (w x h) as a layer of their own. 0: not this one.
+static int frame_direct(int w, int h) {
+  int bt709 = !strcmp(o.matrix, "bt.709"), full = !strcmp(o.levels, "full");
+  if (!gpu_direct() || (!bt709 && strcmp(o.matrix, "bt.601"))) return 0;
+  // Software decoding, or a filter that made a new picture: look again in two seconds, not with every frame, as asking
+  // for this size and then for the copy's own lays the subtitles out twice.
+  static int wait;
+  if (wait) { wait--; return 0; }
+  KinoDirect p; int size[2] = { w, h }; size_t stride = 0;
+  mpv_render_param rp[] = { { MPV_RENDER_PARAM_SW_SIZE, size }, { MPV_RENDER_PARAM_SW_FORMAT, "direct" },
+                            { MPV_RENDER_PARAM_SW_STRIDE, &stride }, { MPV_RENDER_PARAM_SW_POINTER, &p }, { 0 } };
+  if (mpv_render_context_render(rctx, rp) < 0) { wait = 48; return 0; }
+  if (!gpu_takes(&p, bt709, full)) { kino_direct_free(p.ref); sw = 0; wait = 48; return 0; }   // sw: what changed in the subtitles is lost, so all of them next time
+  if (!subs_tex || sw != w || sh != h) {
+    if (subs_tex) SDL_DestroyTexture(subs_tex);
+    subs_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+    SDL_SetTextureBlendMode(subs_tex, SDL_ComposeCustomBlendMode(SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD,
+                                                                 SDL_BLENDFACTOR_ONE, SDL_BLENDFACTOR_ONE_MINUS_SRC_ALPHA, SDL_BLENDOPERATION_ADD));
+    sw = w; sh = h;
+    p.changed = 1; p.cx0 = p.x0; p.cy0 = p.y0; p.cx1 = p.x1; p.cy1 = p.y1;
+  }
+  if (p.subs && p.changed) {
+    SDL_Rect c = { p.cx0, p.cy0, p.cx1 - p.cx0, p.cy1 - p.cy0 };
+    SDL_UpdateTexture(subs_tex, &c, p.subs + p.cy0 * p.subs_stride + p.cx0 * 4, p.subs_stride);
+  }
+  hold(&p);
+  if (tex) { SDL_DestroyTexture(tex); tex = NULL; }
+  if (!direct) fprintf(stderr, "picture: straight from the video engine, %dx%d\n", p.w, p.h);
+  direct = 1; direct_709 = bt709; direct_full = full; tw = p.w; th = p.h; crop_bpp = 1;
+  if (frames++ % 48 == 0) accent = accent_of_yuv(p.data[0], p.data[1], p.data[2], p.stride[0], tw, th);
+  crop_update(p.data[0], p.stride[0], tw, th);
+  mpv_render_context_report_swap(rctx);
+  return 1;
 }
 int player_frame(void) {
   if (!pending) return 0;
@@ -498,6 +540,9 @@ int player_frame(void) {
   // Drawn at the size it is shown, also for videos smaller than the screen (mpv scales them up): subtitles are then
   // drawn pixel for pixel, sharp. Letting SDL scale a smaller frame up made them soft.
   fw = (int)(fw * screen_scale() + .5) & ~1; fh = (int)(fh * screen_scale() + .5) & ~1;
+  if (frame_direct(fw, fh)) return 1;
+  if (direct) { fprintf(stderr, "picture: copied\n"); direct = 0; }
+  hold(NULL);
   // One to two times that size: drawn at the film's own size, which FFmpeg converts with NEON, and the GPU makes it
   // smaller. Beyond twice, the GPU would skip pixels.
   if (ta == fa && vw >= fw && vw <= 2 * fw && !(vw & 1) && !(vh & 1)) { fw = vw; fh = vh; }
@@ -515,7 +560,7 @@ int player_frame(void) {
   mpv_render_param rp[] = { { MPV_RENDER_PARAM_SW_SIZE, size }, { MPV_RENDER_PARAM_SW_FORMAT, yuv ? "yuv420p" : "bgr0" },
                             { MPV_RENDER_PARAM_SW_STRIDE, &stride }, { MPV_RENDER_PARAM_SW_POINTER, px }, { 0 } };
   mpv_render_context_render(rctx, rp);
-  if (frames++ % 48 == 0) accent = yuv ? accent_of_yuv(px, pitch, tw, th) : media_accent_of(px, tw, th, pitch, 1);
+  if (frames++ % 48 == 0) accent = yuv ? accent_of_yuv(px, (unsigned char *)px + pitch * th, (unsigned char *)px + pitch * th + pitch / 2 * (th / 2), pitch, tw, th) : media_accent_of(px, tw, th, pitch, 1);
   crop_bpp = yuv ? 1 : 4;
   crop_update(px, pitch, tw, th);
   SDL_UnlockTexture(tex);
@@ -532,9 +577,9 @@ static double aspect_target(double fa) {
 }
 static int aspect_reshapes(void) { return settings.aspect == ASPECT_4_3 || settings.aspect == ASPECT_16_9 || settings.aspect == ASPECT_STRETCH; }
 
-SDL_Texture *player_texture(SDL_Rect *src, SDL_Rect *d) {
-  if (!tex) return NULL;
-  *src = (SDL_Rect){ 0, 0, tw, th };
+int player_draw(SDL_Rect *d) {
+  if (!tex && !held[0].ref) return 0;
+  SDL_Rect whole = { 0, 0, tw, th }, *src = &whole;
   if (ASPECT_CROPS(settings.aspect) && crop_w == tw && crop_h == th)
     *src = (SDL_Rect){ crop_on.l, crop_on.t, tw - crop_on.l - crop_on.r, th - crop_on.t - crop_on.b };
   double a = (double)src->w / src->h;
@@ -544,7 +589,17 @@ SDL_Texture *player_texture(SDL_Rect *src, SDL_Rect *d) {
   if (settings.aspect == ASPECT_STRETCH) dh = H;
   else if (settings.aspect == ASPECT_ZOOM ? dh < H : dh > H) { dh = H; dw = (int)(H * a + .5); }
   *d = (SDL_Rect){ (W - dw) / 2, (H - dh) / 2, dw, dh };
-  return tex;
+  if (!held[0].ref) return SDL_RenderCopy(ren, tex, src, d) == 0;
+  const KinoDirect *p = &held[0];
+  gpu_draw(p, direct_709, direct_full, src, d);
+  if (p->subs) {   // their place in the frame, on the part of it that is shown
+    double kx = (double)d->w / src->w * tw / sw, ky = (double)d->h / src->h * th / sh;
+    double ox = d->x - (double)src->x * d->w / src->w, oy = d->y - (double)src->y * d->h / src->h;
+    SDL_Rect s = { p->x0, p->y0, p->x1 - p->x0, p->y1 - p->y0 };
+    SDL_FRect q = { ox + p->x0 * kx, oy + p->y0 * ky, s.w * kx, s.h * ky };
+    SDL_RenderCopyF(ren, subs_tex, &s, &q);
+  }
+  return 1;
 }
 
 double player_pos(void) {

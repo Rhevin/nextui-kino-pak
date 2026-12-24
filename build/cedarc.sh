@@ -12,8 +12,9 @@ CC="aarch64-linux-gnu-gcc -O2 -fPIC -shared -w -Werror=implicit-function-declara
   -I$S -I$S/include -I$S/base/include -I$S/ve/include -I$S/vdecoder -I$S/vdecoder/include -I$S/memory"
 cd $S/base
 $CC CdcSysinfo.c CdcMessageQueue.c CdcIonUtil.c CdcMalloc.c CdcLog.c cdcIniparser/*.c -Wl,-soname,libcdc_base.so -o $O/libcdc_base.so -lpthread -lrt
-cd $S/memory
-$CC memoryAdapter.c ionMemory/ionAlloc.c -Wl,-soname,libMemAdapter.so,--allow-shlib-undefined -o $O/libMemAdapter.so -L$O -L$B -lcdc_base -lVE
+rm -rf /tmp/memory && cp -r $S/memory /tmp/memory && cd /tmp/memory   # deps/cedarc stays as fetched
+python3 -I /w/build/cedar-ion.py ionMemory/ionAlloc.c
+$CC -I/tmp/memory memoryAdapter.c ionMemory/ionAlloc.c -Wl,-soname,libMemAdapter.so,--allow-shlib-undefined -o $O/libMemAdapter.so -L$O -L$B -lcdc_base -lVE
 cd $S/vdecoder
 echo 'const int kino_cedarc_12 = 1;   /* tells src/cedar/cedardec.c which struct layout this is */' > /tmp/mark.c
 $CC /tmp/mark.c fbm.c pixel_format.c vdecoder.c sbm/*.c -Wl,-soname,libvdecoder.so,--allow-shlib-undefined -o $O/libvdecoder.so \

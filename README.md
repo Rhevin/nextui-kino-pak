@@ -23,20 +23,22 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 ## H700 benchmark
 
-Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps (240 frames), one run each with `kino --bench`. CPU: 100% = one core.
+Anbernic RG SP, BaseOS 1.7.2 with NextUI, test clips at 24 fps, one run each with `kino --bench` (10 seconds; 7 for "now"). CPU: 100% = one core.
 
-| Clip | Decoder, now | Frames shown, v1.3.1-h700.1 | Frames shown, now | CPU, v1.3.1-h700.1 | CPU, now |
-|---|---|---|---|---|---|
-| 480p H.264 | hardware | 239 | 239 | 98% | 23% |
-| 1080p H.264 | hardware | 192 | 239 | 120% | 25% |
-| 720p HEVC | hardware (was software) | 220 | 239 | 167% | 33% |
-| 1080p HEVC | hardware (was software) | not measured | 240 | not measured (151% in software just before the change) | 26% |
-| 1080p HEVC 10-bit | hardware (was software) | not measured | 239 | not measured | 26% |
+| Clip | Decoder | CPU, v1.3.1-h700.1 | CPU, v1.3.1-h700.2 | CPU, now |
+|---|---|---|---|---|
+| 480p H.264 | hardware | 98% | 23% | 12% |
+| 480p H.264, subtitles on | hardware | not measured | 42% | 14% |
+| 1080p H.264 | hardware | 120%, dropping frames | 25% | 12% |
+| 720p HEVC | hardware (h700.1: software) | 167%, dropping frames | 33% | 12% |
+| 1080p HEVC | hardware (h700.1: software) | not measured | 26% | 12% |
+| 1080p HEVC 10-bit | hardware (h700.1: software) | not measured | 26% | 12% |
 
 What changed:
 
+- The GPU reads the decoded picture where the video engine left it (a dma-buf, `src/gpu.c`); before, the CPU copied every frame three times. Subtitles are a layer of their own, sent to the GPU only when they change, and have an outline instead of a black box. Picture filters, brightness and contrast, HDR, and films decoded in software still go through the CPU.
 - HEVC decodes on the video engine. Allwinner's library refuses HEVC on the H700 because it doesn't list that chip's version; Kino reports the version of a chip it does list (`src/cedar/cedardec.c`). All 120 frames of the 8-bit 720p test were identical to software decoding. 10-bit films come out as 8-bit.
-- The film goes to the GPU as it was decoded (YUV), and the GPU makes the colours and the size. HDR and full-range HD films still take the old way, through the CPU.
+- The GPU makes the colours and the size.
 - The video engine halves 1080p before the CPU touches it.
 - Where the CPU still scales, it scales to the screen's own size (720×480), not the 1152×768 layout size.
 - The menus and a paused film are redrawn 10 times a second when nothing moves, not 60.
