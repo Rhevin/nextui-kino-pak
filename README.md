@@ -4,6 +4,8 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 > **This is a fork** of [evolver79/nextui-kino-pak](https://github.com/evolver79/nextui-kino-pak) that adds H.264 hardware decoding on the Anbernic H700 (made for the RG SP on BaseOS) and updates the bundled libraries. For everything else, use the original.
 >
+> Measured on an RG SP (BaseOS 1.7.2) with 24 fps test clips: 480p H.264 plays at full speed in hardware. 1080p H.264 decodes in hardware but shows about 19 of 24 frames a second, because scaling and drawing are still done by the CPU. 720p HEVC, in software, shows about 22.
+>
 > There are no ready-made paks here: the H700 build needs Allwinner's CedarC libraries, which are partly closed and have no clear licence to pass on. `./package.sh` fetches them from a pinned commit and builds a pak for your own device.
 
 <p>

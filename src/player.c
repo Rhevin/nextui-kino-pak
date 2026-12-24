@@ -144,7 +144,7 @@ static void on_property(mpv_event_property *p) {
     pick_sub();
     pick_audio();
   } else if (!strcmp(p->name, "video-frame-info/interlaced")) {
-    o.il = f;   // mpv 0.35 has no deinterlace "auto": on when the picture says it's interlaced
+    o.il = f;   // mpv 0.35 had no deinterlace "auto" (newer ones do): on when the picture says it's interlaced
     if (f && active && settings.deint == DEINT_AUTO && !deint_checked) { deint_checked = 1; setp("deinterlace", "yes"); }
   }
 }
@@ -297,18 +297,19 @@ int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   mpv_set_option_string(mpv, "sub-auto", "fuzzy");               // film.srt / film.en.srt next to the file
   mpv_set_option_string(mpv, "sub-font-size", "54");   // about mpv's default (55); 46 was small on the 3.5" screen
   // libass is built without fontconfig, so it finds no fonts by itself and text subtitles (.srt, Jellyfin's, and text
-  // tracks inside a film) came out blank. mpv 0.35 only looks for subtitle fonts in its config folder (fonts/ there),
+  // tracks inside a film) came out blank. mpv only looks for subtitle fonts in its config folder (fonts/ there),
   // which libmpv has off: so on, at Kino.pak/mpv, which holds Noto Sans (made to be read, not Dot's look) and no
   // mpv.conf. Fonts inside an .mkv still work; picture subtitles (PGS, VobSub) need none.
   mpv_set_option_string(mpv, "config", "yes");
   mpv_set_option_string(mpv, "config-dir", mpv_dir);
   mpv_set_option_string(mpv, "sub-font-provider", "none");
-  mpv_set_option_string(mpv, "sub-ass-vsfilter-aspect-compat", "no");   // ASS subtitles (MKV, Jellyfin) keep their shape when 4:3/16:9/Stretch reshape the picture
+  mpv_set_option_string(mpv, "sub-ass-use-video-data", "none");   // ASS subtitles (MKV, Jellyfin) keep their shape when 4:3/16:9/Stretch reshape the picture
   mpv_set_option_string(mpv, "sub-font", "Noto Sans");
   // A black box behind the text (75 %: a little of the picture shows through), easier to read than an outline alone
   // over a busy picture; the border size is the box's padding
   mpv_set_option_string(mpv, "sub-back-color", "#C0000000");
   mpv_set_option_string(mpv, "sub-border-size", "6");
+  mpv_set_option_string(mpv, "sub-border-style", "background-box");
   mpv_set_option_string(mpv, "osd-level", "0");
   mpv_set_option_string(mpv, "input-default-bindings", "no");
   mpv_set_option_string(mpv, "terminal", "no");   // mpv's messages come as events instead: written out with keys hidden
@@ -376,7 +377,7 @@ void player_open(const char *path, double start) {
   char opt[64]; snprintf(opt, sizeof opt, "start=%.1f,pause=no", start > 0 ? start : 0);
   player_apply_settings();
   if (loaded && !stopping) replaced++;   // the open one ends with STOP first (after a stop, that end is the stop's)
-  const char *v[] = { "loadfile", path, "replace", opt, NULL };
+  const char *v[] = { "loadfile", path, "replace", "-1", opt, NULL };   // -1: the playlist index, mpv 0.38 and later
   mpv_command_async(mpv, 0, v);
   o_reset();
   active = 1; stopping = 0; frames = 0; deint_checked = 0; crop_reset();

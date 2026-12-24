@@ -8,8 +8,9 @@ cd "$(dirname "$0")/.."
 sh build/fetch.sh
 mkdir -p build/out
 if command -v container >/dev/null 2>&1; then   # Apple's container tool: native arm64
-  container image inspect nextui-kino-build >/dev/null 2>&1 || container build --progress plain -t nextui-kino-build -f build/Dockerfile.arm64 build
-  run() { container run --rm -c 10 -m 10G -v "$PWD:/w" -w /w nextui-kino-build "$@"; }
+  IMG=nextui-kino-build:$(shasum -a 256 build/Dockerfile.arm64 | cut -c1-12)   # a changed Dockerfile gets a new image
+  container image inspect "$IMG" >/dev/null 2>&1 || container build --progress plain -t "$IMG" -f build/Dockerfile.arm64 build
+  run() { container run --rm -c 10 -m 10G -v "$PWD:/w" -w /w "$IMG" "$@"; }
 else
   docker build -q -t nextui-kino-build build >/dev/null
   run() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" -w /w nextui-kino-build "$@"; }
@@ -27,7 +28,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -fPIE -pie -fstack-protector-strong -D_FORTIFY_S
   -Iui/dot/src -Ibuild/out/prefix/include $(pkg-config --cflags sdl2) \
   -Lbuild/out/prefix/lib -lmpv -lass -lharfbuzz -lfribidi \
   -l:libSDL2_ttf.a -lfreetype \
-  -lavfilter -lpostproc -lavformat -lavcodec -lswresample -lswscale -lavutil \
+  -lplacebo -lavfilter -lavformat -lavcodec -lswresample -lswscale -lavutil \
   $(pkg-config --libs sdl2) -lz -lstdc++ -latomic -lpthread -ldl -lrt -lm
 cp build/out/kino build/out/kino.debug; aarch64-linux-gnu-strip build/out/kino
 ls -la build/out/kino

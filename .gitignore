@@ -13,3 +13,4 @@ Kino.pak/LICENSE
 Kino.pak/mpv/
 deps/cedarc*/
 Kino.pak/cedar-h700/
+deps/*.h

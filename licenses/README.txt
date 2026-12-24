@@ -4,8 +4,10 @@ Kino's own code (src/, apart from src/vendor) is MIT: see LICENSE next to this f
 
 The kino program in this pak is built with these libraries, linked into it:
 
-  FFmpeg 5.1.11     LGPL 2.1+, built with --enable-gpl (libpostproc, GPL filters): GPL 2+   LICENSE-FFmpeg.md
-  mpv 0.35.1        GPL 2+ (libmpv)                                                        Copyright-mpv
+  FFmpeg 9.1        LGPL 2.1+, built with --enable-gpl (GPL filters): GPL 2+               LICENSE-FFmpeg.md
+  libplacebo 7.387  LGPL 2.1+                                                              LICENSE-libplacebo.txt
+  fast_float 9.0.2  MIT (one header, in libplacebo)                                        LICENSE-fast_float.txt
+  mpv 0.42.0        GPL 2+ (libmpv)                                                        Copyright-mpv
   libass 0.17.5     ISC                                                                    COPYING-libass
   FreeType 2.15.0   FreeType License (FTL)                                                 LICENSE-FreeType.txt, FTL-FreeType.txt
   FriBidi 1.0.18    LGPL 2.1+                                                              COPYING-fribidi
