@@ -85,12 +85,13 @@ if [ "$PART" = ffmpeg ] && [ ! -f $P/.ffmpeg ]; then
   make -s $J >/dev/null && make -s install >/dev/null && touch $P/.ffmpeg || exit 1
 fi
 
-if [ "$PART" = mpv ] && [ ! -f $P/.mpv ]; then
+if [ "$PART" = mpv ] && [ ! -f $P/.mpv-yuv ]; then
   unpack mpv-0.42.0 mpv-0.42.0.tar.gz && cd $S/mpv-0.42.0
+  python3 -I /w/build/mpv-sw-yuv.py video/out/libmpv_sw.c || exit 1
   # libmpv only; video comes out through the software render API, sound through SDL2 (which the Brick has).
   meson setup build --cross-file "$CROSS" --prefix=$P --libdir=lib --default-library=static --auto-features=disabled \
     -Dlibmpv=true -Dcplayer=false -Dbuild-date=false -Dmanpage-build=disabled -Dhtml-build=disabled \
     -Dpdf-build=disabled -Dsdl2-audio=enabled -Dzlib=enabled -Diconv=disabled -Dgl=disabled -Dvulkan=disabled -Dlua=disabled -Djavascript=disabled
-  ninja $J -C build && ninja -C build install >/dev/null && touch $P/.mpv || exit 1
+  ninja $J -C build && ninja -C build install >/dev/null && touch $P/.mpv-yuv || exit 1
 fi
 echo "$PART ok"

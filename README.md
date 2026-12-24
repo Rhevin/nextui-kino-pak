@@ -27,11 +27,16 @@ Anbernic RG SP, BaseOS 1.7.2 with NextUI, 10-second test clips at 24 fps (240 fr
 
 | Clip | Decoder | Frames shown, v1.3.1-h700.1 | Frames shown, now | CPU, v1.3.1-h700.1 | CPU, now |
 |---|---|---|---|---|---|
-| 480p H.264 | hardware | 239 | 240 | 98% | 64% |
-| 1080p H.264 | hardware | 192 | 240 | 120% | 67% |
-| 720p HEVC | software | 220 | 239 | 167% | 124% |
+| 480p H.264 | hardware | 239 | 239 | 98% | 23% |
+| 1080p H.264 | hardware | 192 | 239 | 120% | 25% |
+| 720p HEVC | software | 220 | 239 | 167% | 76% |
 
-What changed: the film is drawn at the screen's own size (720×480) instead of the 1152×768 layout size, mpv's fast colour conversion is on, and the video engine halves 1080p before the CPU touches it.
+What changed:
+
+- The film goes to the GPU as it was decoded (YUV), and the GPU makes the colours and the size. HDR and full-range HD films still take the old way, through the CPU.
+- The video engine halves 1080p before the CPU touches it.
+- Where the CPU still scales, it scales to the screen's own size (720×480), not the 1152×768 layout size.
+- The menus and a paused film are redrawn 10 times a second when nothing moves, not 60.
 
 ## Install
 
