@@ -1168,9 +1168,9 @@ static SDL_Rect video_dst;   // where the picture is on the screen, for the subt
 static void draw_video(void) {
   SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
   SDL_RenderClear(ren);
-  SDL_Rect s, d;
-  SDL_Texture *t = player_texture(&s, &d);
-  if (t) { SDL_RenderCopy(ren, t, &s, &d); video_dst = d; }
+  SDL_Rect d;
+  int t = player_draw(&d);
+  if (t) video_dst = d;
   if (t && settings.filter == FILTER_CRT) {   // scanlines at physical resolution (no moiré when scaled) and a soft vignette, made once
     if (!crt_tex) {
       int ow = W, oh = H;
