@@ -48,6 +48,7 @@ What changed:
 
 - **Pak Store:** has the original Kino, without H700 hardware decoding. Updating there replaces this build.
 - **This fork:** build it (below) and unzip `dist/Kino.pak.zip` into `Tools/tg5040/Kino.pak/` (TrimUI) or `Tools/h700/Kino.pak/` (Anbernic H700) on your SD card.
+- **In the main list, next to the consoles, with an icon (H700):** unzip it into `Emus/h700/KINO.pak/` instead of `Tools`, and copy this repository's `Roms` folder to the SD card. It adds `Roms/Kino (KINO)/` and `Roms/.media/Kino (KINO).png`. Keep the file inside `Kino (KINO)`: NextUI only lists folders with something in them, and because of its name **A** opens Kino straight away.
 
 Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse the rest of the card). Settings, resume positions and cache are stored in `.userdata/<platform>/Kino/`.
 
@@ -67,6 +68,9 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 | **SELECT** | Sort covers | Toggle subtitles |
 | **MENU** (short press) | Quit | Quit (saves position) |
 | **MENU + volume** | Screen brightness (NextUI) | Screen brightness (NextUI) |
+| **Closing the lid** (H700) | Sleep | Pause and sleep |
+
+With the lid closed the screen goes dark at once, and the device suspends after NextUI's *Suspend timeout*. While it charges, only the screen goes dark. When you open the lid, the film is paused where it was.
 
 In Options, **L1 / R1** switch tabs and **X** opens the button guide.
 
