@@ -61,6 +61,10 @@ package.sh        # builds dist/Kino.pak.zip
 
 Run `build/shots.sh` to render headless screenshots (`DOT_SCREEN=1280x720`, `720x480` or `720x720`).
 
+## Thanks
+
+[Rhevin](https://github.com/Rhevin) found and fixed two playback bugs. Their [fork](https://github.com/Rhevin/nextui-kino-pak) adds H.264 and HEVC hardware decoding for the Anbernic H700, tested on the RG SP (build it yourself).
+
 ## Licence
 
 Kino's own code is MIT ([LICENSE](LICENSE)). Because the distributed binary statically links GPL components (FFmpeg and mpv), **the compiled program is GPL-2.0-or-later**. Third-party licences (libass, FreeType, FriBidi, HarfBuzz, cJSON, Doto, Geist, Noto Sans) are included in `licenses/` and packaged inside `Kino.pak`.

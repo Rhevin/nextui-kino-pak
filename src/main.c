@@ -692,7 +692,7 @@ static void stop(int ended) {
   if (jf_playing) {
     double pos = ended ? playing_jf.runtime : player_pos();
     jf_report(2, playing_jf.id, pos, 0);
-    if (!ended) player_close();
+    player_close();   // also when ended: X at the credits comes here with the film still open (does nothing if it isn't)
     for (int i = 0; i < nall && jf_mode; i++)   // the whole level too (the grid's view is made from it)
       if (!strcmp(jall[i].id, playing_jf.id)) {
         double len = jall[i].runtime;
