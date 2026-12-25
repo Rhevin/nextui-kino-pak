@@ -9,12 +9,15 @@ def sub(a, b):
 sub('''    struct user_iommu_param iommu_buffer;
 }buffer_node;
 ''', '''    struct user_iommu_param iommu_buffer;
+    unsigned id;     // never given twice, as a file descriptor's number is
     int held;        // how many times kino_ion_hold() was called
     int freed;       // the decoder has let go: unmapped when the last holder does too
 }buffer_node;
 ''')
 sub('''    alloc_buffer->size    = size;
 ''', '''    alloc_buffer->size    = size;
+    static unsigned last_id;   // under g_mutex_alloc
+    alloc_buffer->id      = ++last_id;
     alloc_buffer->held    = 0;
     alloc_buffer->freed   = 0;
 ''')
@@ -30,7 +33,7 @@ sub('''            if (munmap((void *)(tmp->user_virt), tmp->size) < 0)
 ''')
 s += '''
 /* The dma-buf behind a picture, which stays until kino_ion_release(). -1: not one of ours. */
-int kino_ion_hold(void *vir)
+int kino_ion_hold(void *vir, unsigned *id)
 {
     buffer_node *tmp;
     int fd = -1;
@@ -43,6 +46,7 @@ int kino_ion_hold(void *vir)
             {
                 tmp->held++;
                 fd = tmp->fd_data.aw_fd;
+                *id = tmp->id;
                 break;
             }
         }

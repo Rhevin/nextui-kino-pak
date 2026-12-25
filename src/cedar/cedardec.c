@@ -67,31 +67,32 @@ static atomic_int busy;   // the video engine is one: one decoder at a time
 // last reference may go on any thread, and after the decoder has closed: it only puts the picture on this list, and
 // the decoder gives it back to the engine on its own thread. kino_ion_hold (build/cedar-ion.py) keeps the memory.
 atomic_int cedar_direct;
-static int (*kino_ion_hold)(void *);
+static int (*kino_ion_hold)(void *, unsigned *);
 static void (*kino_ion_release)(void *);
 enum { HOLD = 12, HOLD_MAX = HOLD - 2 };   // pictures the engine may have out; beyond HOLD_MAX they are copied
 typedef struct { pthread_mutex_t lock; int refs, open, nback; unsigned serial; VideoPicture *back[HOLD]; } Pool;
 typedef struct { Pool *pool; VideoPicture *pic; void *mem; } Held;
 static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
-static struct { const void *mem; int fd, n; unsigned serial; } out_now[4 * HOLD];   // what is out, for cedar_dmabuf()
+static struct { const void *mem; int fd, n; unsigned serial, id; } out_now[4 * HOLD];   // what is out, for cedar_dmabuf()
 
 // The dma-buf behind a frame's brightness plane, -1 if it isn't one of the engine's. serial: another decoder, other buffers.
-int cedar_dmabuf(const void *y, unsigned *serial);
-int cedar_dmabuf(const void *y, unsigned *serial) {
+// id: the buffer itself; the descriptor's number goes to another buffer once this one is freed.
+int cedar_dmabuf(const void *y, unsigned *serial, unsigned *id);
+int cedar_dmabuf(const void *y, unsigned *serial, unsigned *id) {
   int fd = -1;
   pthread_mutex_lock(&out_lock);
-  for (int i = 0; i < FF_ARRAY_ELEMS(out_now); i++) if (out_now[i].n && out_now[i].mem == y) { fd = out_now[i].fd; *serial = out_now[i].serial; break; }
+  for (int i = 0; i < FF_ARRAY_ELEMS(out_now); i++) if (out_now[i].n && out_now[i].mem == y) { fd = out_now[i].fd; *serial = out_now[i].serial; *id = out_now[i].id; break; }
   pthread_mutex_unlock(&out_lock);
   return fd;
 }
-static int out_add(const void *mem, int fd, unsigned serial) {
+static int out_add(const void *mem, int fd, unsigned serial, unsigned id) {
   int at = -1;
   pthread_mutex_lock(&out_lock);
   for (int i = 0; i < FF_ARRAY_ELEMS(out_now); i++) {
     if (out_now[i].n && out_now[i].mem == mem) { at = i; break; }
     if (!out_now[i].n && at < 0) at = i;
   }
-  if (at >= 0) { out_now[at].mem = mem; out_now[at].fd = fd; out_now[at].serial = serial; out_now[at].n++; }
+  if (at >= 0) { out_now[at].mem = mem; out_now[at].fd = fd; out_now[at].serial = serial; out_now[at].id = id; out_now[at].n++; }
   pthread_mutex_unlock(&out_lock);
   return at;
 }
@@ -116,10 +117,13 @@ static void held_free(void *opaque, uint8_t *data) {
   av_free(h);
 }
 
-typedef struct { void *dec; Pool *pool; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, hw, hh; } HwDec;   // hw, hh: the size when the engine halves it, else 0
+typedef struct { void *dec; Pool *pool; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, in_seen, hw, hh; } HwDec;   // in_seen: in, at the last picture; hw, hh: the size when the engine halves it, else 0
 
-// The 1.2 engine library does HEVC only on the versions it lists. The H700's is not listed, but decodes HEVC exactly as
-// 31010 does (checked frame by frame against software), so that is what the library is told, for HEVC only.
+// The 1.2 engine library does HEVC only on the versions it lists (0x31010, 0x30111 and a few old ones). The H700's,
+// 0x33010, is not listed, but decodes HEVC exactly as 0x31010 does (checked frame by frame against software), so that is
+// what the library is told: for this one version, and for HEVC only. Told 0x30111 it opens, and gives out no picture.
+// Any other version is passed on as it is: the library then refuses HEVC and the file is decoded in software.
+// The library also sets the engine's registers by the version, so don't add one here without comparing its pictures.
 static int hevc_now;
 static uint64_t (*real_version)(void *);
 static uint64_t ve_version(void *ve) {
@@ -163,7 +167,7 @@ static int hw_available(void) {
   return 1;
 }
 
-static void hw_close(HwDec *d) {
+static void hw_close(HwDec *d) {   // d: from hw_open, which has taken the engine (busy)
   if (!d) return;
   if (d->pool) {
     pthread_mutex_lock(&d->pool->lock);
@@ -193,10 +197,13 @@ static HwDec *hw_open(const AVCodecParameters *par, AVRational time_base, double
   }
   hevc_now = h265;
   HwDec *d = av_mallocz(sizeof *d);
-  d->tb = time_base; d->tmp = av_packet_alloc();
+  if (!d) { atomic_store(&busy, 0); return NULL; }
+  d->tb = time_base;
+  if (!(d->tmp = av_packet_alloc())) goto fail;
   if (par->extradata_size && par->extradata[0] == 1) {   // avcC / hvcC (mp4, mkv): the engine wants Annex B
     if (av_bsf_alloc(av_bsf_get_by_name(h265 ? "hevc_mp4toannexb" : "h264_mp4toannexb"), &d->bsf) < 0) goto fail;
-    avcodec_parameters_copy(d->bsf->par_in, par); d->bsf->time_base_in = time_base;
+    if (avcodec_parameters_copy(d->bsf->par_in, par) < 0) goto fail;
+    d->bsf->time_base_in = time_base;
     if (av_bsf_init(d->bsf) < 0) goto fail;
   }
   if (!(d->dec = CreateVideoDecoder())) goto fail;
@@ -246,16 +253,18 @@ static int submit(HwDec *d, const AVPacket *p) {
 static int hw_send(HwDec *d, AVPacket *pkt) {
   if (d->failed) return AVERROR_EXTERNAL;
   if (!d->bsf) return submit(d, pkt);
-  if (d->tmp->size) {   // the filtered packet that didn't fit last time goes first
-    int r = submit(d, d->tmp);
-    if (r < 0) return r;
+  for (int taken = 0; ; ) {   // what the filter still holds goes first, then pkt
+    int r;
+    if (d->tmp->size && (r = submit(d, d->tmp)) < 0) return r == AVERROR(EAGAIN) && taken ? 0 : r;   // full: tmp is kept for next time
     av_packet_unref(d->tmp);
+    r = av_bsf_receive_packet(d->bsf, d->tmp);
+    if (r == AVERROR(EAGAIN)) {   // it holds nothing
+      if (taken) return 0;
+      if ((r = av_bsf_send_packet(d->bsf, pkt)) < 0) return r;
+      taken = 1;
+    } else if (r == AVERROR_INVALIDDATA) av_log(NULL, AV_LOG_WARNING, "video engine: a damaged packet skipped\n");   // the filter has dropped it
+    else if (r < 0) return r;   // out of memory: software, which starts again from the keyframe
   }
-  if (av_bsf_send_packet(d->bsf, pkt) < 0) { av_packet_unref(pkt); return 0; }   // one it can't use: skip it
-  if (av_bsf_receive_packet(d->bsf, d->tmp) < 0) return 0;
-  int r = submit(d, d->tmp);
-  if (r == 0) av_packet_unref(d->tmp);
-  return r == AVERROR(EAGAIN) ? 0 : r;   // EAGAIN here: kept in tmp for next time
 }
 
 // The engine's picture as it is, for the GPU. 0: not possible for this one, copy it.
@@ -270,10 +279,11 @@ static int direct_picture(HwDec *d, VideoPicture *p, AVFrame *f) {
   if (out >= HOLD_MAX) return 0;
   Held *held = av_mallocz(sizeof *held);
   if (!held) return 0;
-  int fd = kino_ion_hold(p->pData0), size = stride * bh * 3 / 2;
+  unsigned id = 0;
+  int fd = kino_ion_hold(p->pData0, &id), size = stride * bh * 3 / 2;
   if (fd < 0) { av_free(held); return 0; }
   *held = (Held){ pool, p, p->pData0 };
-  if (out_add(p->pData0, fd, pool->serial) < 0 || !(f->buf[0] = av_buffer_create((uint8_t *)p->pData0, size, held_free, held, AV_BUFFER_FLAG_READONLY))) {
+  if (out_add(p->pData0, fd, pool->serial, id) < 0 || !(f->buf[0] = av_buffer_create((uint8_t *)p->pData0, size, held_free, held, AV_BUFFER_FLAG_READONLY))) {
     out_del(p->pData0); kino_ion_release(p->pData0); av_free(held);
     return 0;
   }
@@ -309,7 +319,7 @@ static int copy_picture(HwDec *d, VideoPicture *p, AVFrame *f) {
 
 // 1: a picture in f; 0: none yet; <0: the engine failed. eos: nothing more will be sent, give out what is held back.
 static int hw_receive(HwDec *d, AVFrame *f, int eos) {
-  if (d->in > 120 && d->out == 0) d->failed = 1;   // nothing out after many packets in: not a stream it can do
+  if (d->in - d->in_seen > 120) d->failed = 1;   // nothing out for many packets: not a stream it can do, or no longer
   if (d->failed) return AVERROR_EXTERNAL;
   for (int tries = 0; tries < 4; tries++) {
     if (d->pool) {
@@ -320,6 +330,7 @@ static int hw_receive(HwDec *d, AVFrame *f, int eos) {
     VideoPicture *p = RequestPicture(d->dec, 0);
     if (p && !d->out) av_log(NULL, AV_LOG_INFO, "video engine: %dx%d, stride %d, offsets %d %d %d %d\n",
                              p->nWidth, p->nHeight, p->nLineStride, p->nLeftOffset, p->nTopOffset, p->nRightOffset, p->nBottomOffset);
+    if (p) d->in_seen = d->in;
     if (p && direct_picture(d, p, f)) { d->out++; return 1; }
     if (p) { int r = copy_picture(d, p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
     int r = DecodeVideoStream(d->dec, eos, 0, 0, 0);
@@ -364,15 +375,20 @@ static int start_sw(AVCodecContext *avctx) {
   CedarCtx *c = avctx->priv_data;
   hw_close(c->hw); c->hw = NULL;
   if (c->ngop > 0) av_packet_unref(c->pkt);   // it is the last one kept
+  int64_t last = AV_NOPTS_VALUE;
+  for (int i = 0; i < c->ngop; i++) last = FFMAX(last, c->gop[i]->pts);   // AV_NOPTS_VALUE is the lowest there is
+  if (c->shown > last) c->shown = AV_NOPTS_VALUE;   // the times began again since: nothing here was shown yet
   const AVCodec *dec = avcodec_find_decoder_by_name(avctx->codec_id == AV_CODEC_ID_HEVC ? "hevc" : "h264");
   if (!dec || !(c->sw = avcodec_alloc_context3(dec))) return AVERROR(ENOMEM);
-  avcodec_parameters_to_context(c->sw, c->par);
+  int r = avcodec_parameters_to_context(c->sw, c->par);
   c->sw->pkt_timebase = avctx->pkt_timebase;
   c->sw->thread_count = 4;
   c->sw->flags2 |= AV_CODEC_FLAG2_FAST;
   c->sw->skip_loop_filter = AVDISCARD_NONKEY;
   av_log(avctx, AV_LOG_WARNING, "video engine gave up: decoding in software from here\n");
-  return avcodec_open2(c->sw, dec, NULL);
+  if (r >= 0) r = avcodec_open2(c->sw, dec, NULL);
+  if (r < 0) avcodec_free_context(&c->sw);
+  return r;
 }
 
 static av_cold int cedar_init(AVCodecContext *avctx) {
@@ -380,13 +396,13 @@ static av_cold int cedar_init(AVCodecContext *avctx) {
   c->pkt = av_packet_alloc();
   c->par = avcodec_parameters_alloc();
   if (!c->pkt || !c->par) return AVERROR(ENOMEM);
-  avcodec_parameters_from_context(c->par, avctx);
+  if (avcodec_parameters_from_context(c->par, avctx) < 0) return AVERROR(ENOMEM);
   c->tb = avctx->pkt_timebase.num > 0 ? avctx->pkt_timebase : (AVRational){ 1, 1000000 };
   c->fps = avctx->framerate.num > 0 ? av_q2d(avctx->framerate) : 0;
   avctx->pix_fmt = AV_PIX_FMT_YUV420P;
   c->shown = AV_NOPTS_VALUE;
   int r = start_hw(avctx);
-  if (r < 0) av_log(avctx, AV_LOG_INFO, "video engine not available for this stream\n");
+  if (r < 0) av_log(avctx, AV_LOG_WARNING, "video engine not available for this stream\n");
   return r;   // failing here lets mpv use the normal decoder
 }
 
@@ -394,7 +410,10 @@ static int sw_receive(AVCodecContext *avctx, AVFrame *frame) {
   CedarCtx *c = avctx->priv_data;
   for (;;) {
     int r = avcodec_receive_frame(c->sw, frame);
-    if (r == 0 && c->shown != AV_NOPTS_VALUE && frame->pts != AV_NOPTS_VALUE && frame->pts <= c->shown) { av_frame_unref(frame); continue; }
+    if (r == 0 && c->shown != AV_NOPTS_VALUE && frame->pts != AV_NOPTS_VALUE) {
+      if (frame->pts <= c->shown) { av_frame_unref(frame); continue; }
+      c->shown = AV_NOPTS_VALUE;   // past what was shown: from here all of them, also when the times begin again
+    }
     if (r != AVERROR(EAGAIN)) return r;
     if (c->replayed < c->ngop) {
       if (avcodec_send_packet(c->sw, c->gop[c->replayed]) != AVERROR(EAGAIN)) c->replayed++;
@@ -418,6 +437,7 @@ static int sw_receive(AVCodecContext *avctx, AVFrame *frame) {
 static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
   CedarCtx *c = avctx->priv_data;
   if (c->sw) return sw_receive(avctx, frame);
+  if (!c->hw) return AVERROR_EXTERNAL;   // neither could be opened, the last time one was needed
   for (int spins = 0; ; spins++) {
     int r = hw_receive(c->hw, frame, c->eof && v12 && !c->hw->tmp->size);   // tmp: a packet still to be sent
     if (r > 0) {

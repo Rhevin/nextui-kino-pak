@@ -510,6 +510,11 @@ static void hold(const KinoDirect *p) {
   held[2] = held[1]; held[1] = held[0];
   held[0] = p ? *p : (KinoDirect){ 0 };
 }
+// Without this the last pictures, and the GPU's hold on all the decoder's buffers, stayed until the next film.
+void player_drop(void) {
+  for (int i = 0; i < 3; i++) hold(NULL);
+  gpu_forget(); direct = 0;
+}
 // The picture straight from the video engine to the GPU, with the subtitles (w x h) as a layer of their own. 0: not this one.
 static int frame_direct(int w, int h) {
   int bt709 = !strcmp(o.matrix, "bt.709"), full = !strcmp(o.levels, "full");
@@ -560,8 +565,7 @@ int player_frame(void) {
   // drawn pixel for pixel, sharp. Letting SDL scale a smaller frame up made them soft.
   fw = (int)(fw * screen_scale() + .5) & ~1; fh = (int)(fh * screen_scale() + .5) & ~1;
   if (frame_direct(fw, fh)) return 1;
-  if (direct) { fprintf(stderr, "picture: copied\n"); direct = 0; }
-  hold(NULL);
+  if (direct) { fprintf(stderr, "picture: copied\n"); player_drop(); }
   // One to two times that size: drawn at the film's own size, which FFmpeg converts with NEON, and the GPU makes it
   // smaller. Beyond twice, the GPU would skip pixels.
   if (ta == fa && vw >= fw && vw <= 2 * fw && !(vw & 1) && !(vh & 1)) { fw = vw; fh = vh; }
@@ -595,7 +599,7 @@ void player_suspend(void) {
   if (sub_by_hand) keep_sid = strcmp(o.sid, "no") ? atoi(o.sid) : 0;
   if (audio_by_hand) keep_aid = aid_now;
   player_close();
-  for (int i = 0; i < 3; i++) hold(NULL);   // pictures the GPU reads from the engine's memory
+  player_drop();
   SDL_Event e = { .type = ev_mpv };
   for (int i = 0; i < 300 && loaded; i++) { SDL_Delay(10); player_handle(&e); }
   if (loaded) fprintf(stderr, "lid: the film didn't close in 3 s\n");

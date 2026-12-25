@@ -708,6 +708,7 @@ static void save_position(void) {
 static void stop(int ended) {
   on_bar = 0; lost_tries = 0; retry_at = 0;
   wifi_power_save(1);
+  player_drop();
   if (jf_playing) {
     double pos = ended ? playing_jf.runtime : player_pos();
     jf_report(2, playing_jf.id, pos, 0);
