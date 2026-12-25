@@ -202,7 +202,7 @@ static void sub_apply(void) {
 // At once, not with the next frame: a paused film draws none, and its subtitles would stay under the controls.
 void player_sub_above(int pct) { if (pct != sub_top) { sub_top = pct; if (mpv) sub_apply(); } }
 #define CROP_LIT 3   // samples of 48 that may be bright in a bar (a logo, noise)
-static int crop_bpp = 4;   // bytes a pixel: 4 bgr0, 1 the brightness plane of a YUV frame, where black is 16
+static int crop_bpp = 4;   // bytes a pixel: 4 bgr0, 1 the brightness plane of a YUV frame, where black is 16 (0 in full range)
 static int crop_px_lit(const unsigned char *p) { return crop_bpp == 1 ? p[0] > 47 : p[0] + p[1] + p[2] > 3 * 36; }
 static int crop_row_black(const unsigned char *px, int pitch, int y, int x0, int x1) {
   int lit = 0;
@@ -297,6 +297,8 @@ static double screen_scale(void) {
   fprintf(stderr, "video drawn at %.3f of %dx%d\n", s, W, H);
   return s;
 }
+// Zoom enlarges a part of the film: drawn at the screen's size it would be soft.
+static double draw_scale(void) { return settings.aspect == ASPECT_ZOOM ? 1 : screen_scale(); }
 int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   ren = r;
   ev_mpv = SDL_RegisterEvents(2); ev_redraw = ev_mpv + 1;
@@ -497,12 +499,13 @@ int player_frame(void) {
   if (fh > H) { fh = H; fw = (int)(H * ta + .5); }
   // Drawn at the size it is shown, also for videos smaller than the screen (mpv scales them up): subtitles are then
   // drawn pixel for pixel, sharp. Letting SDL scale a smaller frame up made them soft.
-  fw = (int)(fw * screen_scale() + .5) & ~1; fh = (int)(fh * screen_scale() + .5) & ~1;
-  // One to two times that size: drawn at the film's own size, which FFmpeg converts with NEON, and the GPU makes it
-  // smaller. Beyond twice, the GPU would skip pixels.
-  if (ta == fa && vw >= fw && vw <= 2 * fw && !(vw & 1) && !(vh & 1)) { fw = vw; fh = vh; }
+  int sw = (int)(fw * screen_scale() + .5) & ~1;
+  fw = (int)(fw * draw_scale() + .5) & ~1; fh = (int)(fh * draw_scale() + .5) & ~1;
   static int was_yuv;
   SDL_YUV_CONVERSION_MODE mode; int yuv = gpu_colours(&mode);
+  // But a YUV film of one to two times the screen's size is drawn at its own size, a plain copy for the CPU, and the GPU makes
+  // it smaller, subtitles too. Beyond twice, the GPU would skip pixels.
+  if (yuv && ta == fa && vw >= sw && vw <= 2 * sw && !(vw & 1) && !(vh & 1)) { fw = vw; fh = vh; }
   if (yuv) SDL_SetYUVConversionMode(mode);
   if (!tex || fw != tw || fh != th || yuv != was_yuv) {
     if (tex) SDL_DestroyTexture(tex);
@@ -580,7 +583,7 @@ void player_apply_settings(void) {
   // First down to screen size: a 1080p picture has 2-3x the pixels the filters (and mpv after them) need.
   if ((settings.brightness || settings.contrast || settings.filter) && settings.filter != FILTER_CRT)
     ADD("scale=w='min(iw,%d)':h='min(ih,%d)':force_original_aspect_ratio=decrease:flags=area",
-        (int)(W * screen_scale() + .5), (int)(H * screen_scale() + .5));
+        (int)(W * draw_scale() + .5), (int)(H * draw_scale() + .5));
   // Brightness as a curve on the light (limited range, 16-235) that keeps black black: dark scenes open up without
   // the bars and the night going grey, as an added brightness made them. Contrast stays mpv's eq.
   if (settings.contrast) ADD("eq=contrast=%.2f", 1 + settings.contrast / 50.0);

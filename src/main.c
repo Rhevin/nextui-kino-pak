@@ -807,6 +807,7 @@ static void draw_detail_jf(void) {
   draw_thumb_area(70, 126, url, url[0] == 0);
   int ep_of_series = !strcmp(it->type, "Episode") && it->series[0];   // episodes: the series is the title
   title_scroll(DOT_TITLE, ep_of_series ? it->series : it->name, 70, 366 - DY_SHORT, DOT_TEXT, 360);   // too long: it scrolls
+  if (ep_of_series && dot_text_w(dot, DOT_TITLE, it->name) > 180) title_scrolls = 1;   // the list's row scrolls the episode's name
   jf_label(it, buf, sizeof buf);
   if (ep_of_series) { size_t l = strlen(buf); snprintf(buf + l, sizeof buf - l, " · %s", it->name); }
   dot_text(dot, DOT_LABEL_T, buf, 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
