@@ -121,7 +121,9 @@ typedef struct {
 void gpu_init(SDL_Renderer *r);
 int gpu_direct(void);                      // 1: the GPU can read the video engine's pictures
 int gpu_takes(const KinoDirect *p, int bt709, int full);   // 1: gpu_draw can draw it
+void gpu_forget(void);                     // the GPU lets go of the engine's pictures
 void gpu_draw(const KinoDirect *p, int bt709, int full, const SDL_Rect *src, const SDL_Rect *dst);
+void player_drop(void);                    // the last picture isn't needed any more: its memory goes back
 int player_frame(void);                    // renders a new frame into the texture if there is one; 1 = new
 int player_draw(SDL_Rect *dst);            // draws the picture (black bars cut) and says where, with the aspect; 0: none yet
 double player_pos(void), player_duration(void);

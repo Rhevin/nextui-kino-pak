@@ -3,7 +3,8 @@ deps/*.ttf
 deps/*.txt
 build/out/
 dist/
-test/
+test/*
+!test/cedar/
 Kino.pak/kino
 Kino.pak/lib/
 .DS_Store
