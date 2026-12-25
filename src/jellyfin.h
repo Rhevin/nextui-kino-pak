@@ -19,7 +19,6 @@ typedef struct {
 int jf_load(const char *user_dir);     // reads the saved login; 1 when logged in
 int jf_logged_in(void);
 const char *jf_user_name(void);
-void jf_logout(void);
 
 int jf_discover(char *server, size_t n);           // asks the LAN (UDP 7359); 1 when a server answered
 const char *jf_saved_server(void);                 // jellyfin.txt's server= (last login, or written by hand), or ""
@@ -31,7 +30,6 @@ int jf_qc_poll(void);                              // 1 approved and logged in (
 // then the user's libraries. Returns the count (-1 on error).
 int jf_views(JfItem **out);
 int jf_children(const char *parent_id, const char *parent_type, JfItem **out);
-void jf_stream_url(const JfItem *it, char *out, size_t n);
 // Asks the server how to play it on the Brick (direct play, or transcoded to H.264/AAC HLS). Fills the url to
 // play; returns 1 direct, 2 transcoded, 0 failed. max_bps: above it the server converts to a smaller stream.
 // The play session is kept for the playback reports.

@@ -86,10 +86,18 @@ void wifi_describe(char *out, size_t n);   // the link for the log: node, channe
 int wifi_ip(unsigned char ip[4]);          // wlan0's IPv4 address; 0 when it has none
 void wifi_power_save(int on);              // off while a Jellyfin film plays: a sleeping radio misses the router's beacons
 
+// --- lid.c: sleeping when the lid closes --------------------------------------------------------------------------
+int lid_shut(void);
+int lid_charging(void);
+int lid_timeout(void);                     // seconds with the lid shut before the device suspends; 0: never
+void lid_screen(int on);
+int lid_suspend(void);                     // comes back when the lid is open again; 0: it couldn't
+
 // --- player.c: libmpv ---------------------------------------------------------------------------------------------
 int player_init(SDL_Renderer *r, int audio, const char *mpv_dir);   // mpv_dir: Kino.pak/mpv (fonts/: the subtitle font)
 void player_quit(void);
-void player_open(const char *path, double start);
+void player_open(const char *path, double start, int again);   // again: after player_suspend, paused, with the same tracks
+void player_suspend(void);                 // player_close, and waits until the sound card and the video engine are free
 void player_add_sub(const char *url, const char *title, const char *lang);   // before player_open: loaded with the file
 void player_close(void);                   // stops; the caller saves the position first
 int player_active(void);
@@ -118,7 +126,6 @@ void player_pause(int on);
 void player_seek(double rel);
 void player_seek_to(double pos);
 void player_apply_settings(void);
-int player_sub_tracks(void);               // number of subtitle tracks
 const char *player_sub_label(void);        // current track: "ENGLISH", "OFF", ...
 void player_cycle_sub(int dir);            // by hand: Kino stops choosing the subtitle for this film
 const char *player_audio_label(void);      // the sound track: "NORSK · 2/3", "AUTO"

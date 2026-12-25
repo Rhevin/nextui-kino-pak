@@ -71,7 +71,7 @@ int jf_load(const char *user_dir) {
 
 int jf_logged_in(void) { return server[0] && token[0] && user_id[0]; }
 const char *jf_user_name(void) { return user_name; }
-void jf_logout(void) { token[0] = user_id[0] = 0; save(); }
+static void jf_logout(void) { token[0] = user_id[0] = 0; save(); }
 
 // --- HTTP ---------------------------------------------------------------------------------------------------------
 // Returns the body (malloc'd, NUL-terminated) or NULL; *err gets FFmpeg's error (e.g. AVERROR_HTTP_UNAUTHORIZED).
@@ -317,7 +317,7 @@ int jf_children(const char *parent_id, const char *parent_type, JfItem **out) {
   return list(p, out);
 }
 
-void jf_stream_url(const JfItem *it, char *out, size_t n) {
+static void jf_stream_url(const JfItem *it, char *out, size_t n) {
   snprintf(out, n, "%s/Videos/%s/stream?static=true&MediaSourceId=%s&DeviceId=%s&api_key=%s", server, it->id, it->id,
            device_id, token);
 }

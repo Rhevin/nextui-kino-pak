@@ -152,6 +152,7 @@ static int addr_part(int i) {   // 0-3 the address, 4 the port
   return v;
 }
 static int jf_play_from_start, jf_transcoded;
+static int jf_again;   // the device slept during this film: it opens paused
 static char jf_play_url[1400];
 static int shots_mode;
 // Poster grid (Jellyfin films and series): 2 rows of covers (3 on the CubeXX's tall 1:1 screen), 5 x 2 on the Brick /
@@ -580,7 +581,7 @@ static void job_finished(void) {
     }
     { char w[120]; wifi_describe(w, sizeof w); net_log(NULL, "Wi-Fi: %s", w); }
     net_log(NULL, "open at %.0f s, %s", start, job_result == 2 ? "transcoded" : job_result == 1 ? "direct" : "server didn't answer");
-    player_open(playing, start);
+    player_open(playing, start, jf_again);
     wifi_power_save(0);
     if (!lost_tries) jf_report(0, playing_jf.id, start, 0);
     if (screen == SCR_OPTIONS) player_pause(1);   // another sound track, chosen in Options: back to it paused
@@ -658,7 +659,7 @@ static void show_toast(const char *s) { snprintf(toast, sizeof toast, "%s", s); 
 
 static void play_jf(const JfItem *it, int from_start) {   // first ask the server how, on the worker
   if (job_th) return;
-  playing_jf = *it; jf_playing = 1; jf_play_from_start = from_start;
+  playing_jf = *it; jf_playing = 1; jf_play_from_start = from_start; jf_again = 0;
   jf_audio_want = -1;   // a new film: its sound by Prefer (or the server's pick), not the last film's choice
   snprintf(jf_audio_prefer, sizeof jf_audio_prefer, "%s%s%s", settings.aprefer1, *settings.aprefer2 ? "," : "", settings.aprefer2);
   net_stalls = net_poor = net_was_buffering = 0; net_drops0 = wifi_drops(); net_t0 = SDL_GetTicks();
@@ -682,7 +683,7 @@ static void play(int i, int from_start) {
   title_of(items[i].name, playing_title, sizeof playing_title);
   double pos = 0;
   if (!from_start && store_resume(playing, &pos, NULL) != RES_PARTIAL) pos = 0;
-  player_open(playing, pos);
+  player_open(playing, pos, 0);
   opening = 1;
   screen = SCR_PLAY;
   on_bar = 0;
@@ -2098,6 +2099,36 @@ static int menu_tapped(Uint32 down_at) {
   return now - down_at < 500 && (!light_at || now - light_at > 1000);
 }
 
+// The lid was shut: the film stops, the screen goes dark, and after NextUI's timeout the device suspends. Comes back
+// when the lid is open, with the film paused where it was.
+static void sleep_shut(void) {
+  Uint32 t0 = SDL_GetTicks(), since = t0, wait = lid_timeout() * 1000;
+  int closed = 0;
+  loop_tick = 0;   // not stuck
+  if (player_active()) {
+    player_pause(1); save_position();
+    if (jf_playing) jf_report(1, playing_jf.id, player_pos(), 1);
+  }
+  fprintf(stderr, "lid: shut\n");
+  lid_screen(0);
+  while (lid_shut() && !term_asked) {
+    SDL_Delay(200);
+    if (!wait || SDL_GetTicks() - since < wait) continue;
+    since = SDL_GetTicks();
+    if (lid_charging()) continue;   // as NextUI: only the screen is off
+    if (player_active()) { player_suspend(); closed = 1; }
+    if (!lid_suspend()) fprintf(stderr, "lid: suspend failed, trying again in %u s\n", wait / 1000);
+    since = SDL_GetTicks();
+  }
+  lid_screen(1);
+  fprintf(stderr, "lid: open\n");
+  if (closed && jf_playing) {   // the Wi-Fi takes about 5 s to come back; then as for a stream that broke off
+    jf_again = 1; lost_tries = 1; retry_at = SDL_GetTicks() + 5000;
+  } else if (closed) player_open(playing, player_pos(), 1);
+  if (screen == SCR_NEXT) next_at += SDL_GetTicks() - t0;   // the countdown stood still
+  awake_at = SDL_GetTicks(); overlay_until = awake_at + DOT_AUTOHIDE_MS;
+}
+
 // Nothing on screen moves by itself: a menu or a paused film, a second after the last button.
 static int at_rest(int held) {
   Uint32 now = SDL_GetTicks();
@@ -2126,7 +2157,7 @@ static int bench(const char *file, double secs) {
     fprintf(stderr, "jellyfin: %s\n", how == 2 ? "transcoded" : how == 1 ? "direct" : "failed");
     file = url;
   }
-  player_open(file, 0);
+  player_open(file, 0, 0);
   long frames = 0; Uint32 t0 = 0; double c0 = 0;
   while (running) {
     SDL_Event e;
@@ -2276,6 +2307,12 @@ int main(int argc, char **argv) {
       if (screen == SCR_NEXT && next_leave && SDL_GetTicks() - next_leave >= DOT_OUT_MS && !job_th) {
         next_leave = 0;
         if (next_go) start_next(); else { next_kind = 0; screen = SCR_BROWSE; }
+      }
+      if (player_active() && !player_paused() && player_buffering() < 0) jf_again = 0;
+      static Uint32 lid_at;
+      if (SDL_GetTicks() - lid_at > 250) {
+        if (lid_shut()) { sleep_shut(); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP); }
+        lid_at = SDL_GetTicks();
       }
       volume_watch();
       int fresh = player_active() && player_frame();
