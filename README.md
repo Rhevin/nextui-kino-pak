@@ -32,9 +32,11 @@ Anbernic RG SP, BaseOS 1.7.2 with NextUI, test clips at 24 fps, one run each wit
 | 480p H.264 | hardware | 98% | 23% | 12% | 9% |
 | 480p H.264, subtitles on | hardware | not measured | 42% | 14% | 11% |
 | 1080p H.264 | hardware | 120%, dropping frames | 25% | 12% | not measured |
-| 720p HEVC | hardware (h700.1: software) | 167%, dropping frames | 33% | 12% | not measured |
-| 1080p HEVC | hardware (h700.1: software) | not measured | 26% | 12% | not measured |
-| 1080p HEVC 10-bit | hardware (h700.1: software) | not measured | 26% | 12% | not measured |
+| 720p HEVC | hardware (h700.1: software) | 167%, dropping frames | 33% | 12% | 10% |
+| 1080p HEVC | hardware (h700.1: software) | not measured | 26% | 12% | 10% |
+| 1080p HEVC 10-bit | hardware (h700.1: software) | not measured | 26% | 12% | 10% |
+
+The HEVC numbers under "now" are from 12-second runs. More on HEVC, against software and what plays: [docs/HEVC.md](docs/HEVC.md).
 
 What changed:
 
