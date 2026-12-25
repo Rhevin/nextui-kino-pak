@@ -48,7 +48,7 @@ fi
 if [ "$PART" = text ] && [ ! -f $P/.libass ]; then
   unpack libass-0.17.5 libass-0.17.5.tar.xz && cd $S/libass-0.17.5
   ./configure -q --host=aarch64-linux-gnu --prefix=$P --disable-shared --enable-static --disable-fontconfig \
-    --disable-require-system-font-provider --disable-asm >/dev/null
+    --disable-require-system-font-provider >/dev/null
   make -s $J >/dev/null && make -s install >/dev/null && touch $P/.libass || exit 1
 fi
 
