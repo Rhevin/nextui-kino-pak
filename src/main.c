@@ -2115,7 +2115,7 @@ static int nextui_volume(int *light) {
     }
     if (fd >= 0) close(fd);
   }
-  if (!set || set[VERSION] != 1) return -1;
+  if (!set || set[VERSION] < 1 || set[VERSION] > 2) return -1;   // 2: pvaibhav's fork, same layout
   *light = set[BRIGHTNESS];
   int v = set[JACK] || set[SINK] ? set[HEADPHONES] : set[SPEAKER];
   return v >= 0 && v <= 20 ? v : -1;
