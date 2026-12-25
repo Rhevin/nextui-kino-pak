@@ -396,7 +396,7 @@ int jf_playback(const JfItem *it, char *out, size_t n, int max_bps) {
   free(body);
   play_session[0] = 0;
   snprintf(play_method, sizeof play_method, "DirectPlay");
-  if (!j) { jf_stream_url(it, out, n); return 0; }
+  if (!j) { nsubs = nauds = 0; aud_now = -1; jf_stream_url(it, out, n); return 0; }   // not the last film's
   snprintf(play_session, sizeof play_session, "%s", jstr(j, "PlaySessionId"));
   cJSON *ms = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(j, "MediaSources"), 0);
   int how = 1;
