@@ -7,4 +7,6 @@ mkdir -p "$USERDATA_PATH/Kino"
 [ -f "$LOGS_PATH/Kino.txt" ] && mv -f "$LOGS_PATH/Kino.txt" "$LOGS_PATH/Kino.prev.txt"
 # The H700's video engine libraries (build/cedarc.sh); the TrimUI has its own in /usr/lib
 [ "$PLATFORM" = h700 ] && export LD_LIBRARY_PATH="$PWD/cedar-h700:$LD_LIBRARY_PATH"
+# NextUI starts paks at full CPU speed; films need little of it. NextUI sets its own speed again afterwards.
+[ "$PLATFORM" = h700 ] && sh "$SYSTEM_PATH/bin/governor.sh" auto
 ./kino "$USERDATA_PATH/Kino" "$PWD" > "$LOGS_PATH/Kino.txt" 2>&1
