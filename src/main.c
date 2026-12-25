@@ -63,7 +63,7 @@ static double scrub_to;
 static char notice_label[32], notice_value[64];
 static int notice_icon, notice_at_n, notice_n;
 static Uint32 notice_at;
-static Uint32 volume_at; static int volume;   // the volume bar: since when (0: not shown), and 0-20
+static Uint32 level_at; static int level, level_light;   // the volume (0-20) or brightness (0-10) bar: since when (0: not shown)
 static Uint32 light_at;   // when NextUI's brightness last changed
 static int opening;        // a film asked for and not playing yet: the busy card says STARTING
 static int sound_change;   // the sound track is being changed (asking the server for the stream again)
@@ -1635,15 +1635,19 @@ static void draw_skip(float e) {   // e: how far up the band is (the button ride
 }
 
 // Under the film's name and format, which may be up at the same time.
-static void draw_volume(void) {
-  Uint32 age = SDL_GetTicks() - volume_at;
-  if (age >= DOT_NOTICE_MS) { volume_at = 0; return; }
-  char n[8]; snprintf(n, sizeof n, "%d", volume);
-  int bar = 20 * DOT_DOT_PITCH, w = 80 + bar + 90, h = 72, x = (W - w) / 2, y = 112;   // a dot for each step
+static void draw_level(void) {
+  Uint32 age = SDL_GetTicks() - level_at;
+  if (age >= DOT_NOTICE_MS) { level_at = 0; return; }
+  char n[8]; snprintf(n, sizeof n, "%d", level);
+  int bar = 20 * DOT_DOT_PITCH, w = 80 + bar + 90, h = 72, x = (W - w) / 2, y = 112;   // a dot for each step (brightness: two)
   dot_set_alpha(dot, age > DOT_NOTICE_MS - 300 ? (DOT_NOTICE_MS - age) / 300.f : 1);
   dot_rect(dot, x, y, w, h, h / 2, DOT_CARD, 255);
-  dot_icon(dot, DOT_I_NOTE, x + 42, y + h / 2, 30, DOT_TEXT);
-  dot_progress(dot, x + 80, y + (h - 24) / 2, bar, volume / 20.f, 0);
+  if (level_light) {   // a sun
+    dot_rect(dot, x + 35, y + h / 2 - 7, 14, 14, 7, DOT_TEXT, 255);
+    for (int i = 0; i < 8; i++)
+      dot_rect(dot, x + 40 + (int)lroundf(14 * cosf(i * (float)M_PI / 4)), y + h / 2 - 2 + (int)lroundf(14 * sinf(i * (float)M_PI / 4)), 4, 4, 2, DOT_TEXT, 255);
+  } else dot_icon(dot, DOT_I_NOTE, x + 42, y + h / 2, 30, DOT_TEXT);
+  dot_progress(dot, x + 80, y + (h - 24) / 2, bar, level / (level_light ? 10.f : 20.f), 0);
   dot_text(dot, DOT_LABEL_T, n, x + w - 32, y + (h - dot_line_h(dot, DOT_LABEL_T)) / 2, DOT_TEXT, DOT_RIGHT, 0);
   dot_set_alpha(dot, 1);
 }
@@ -1676,7 +1680,7 @@ static void draw(void) {
   if (screen == SCR_PLAY || picker_shown) draw_picker();
   draw_busy();   // waiting: over any screen (starting from the list, changing the sound from Options)
   if (notice_at && !dot_notice(dot, notice_icon, notice_label, notice_value, notice_at_n, notice_n, notice_at)) notice_at = 0;
-  if (volume_at) draw_volume();
+  if (level_at) draw_level();
   if (now < toast_until) {
     Uint32 left = toast_until - now;
     float a = left < DOT_FADE_MS ? left / (float)DOT_FADE_MS : 1;
@@ -2118,8 +2122,11 @@ static int nextui_volume(int *light) {
 static void volume_watch(void) {
   static int was = -1, light_was = -1;
   int light, v = nextui_volume(&light);
-  if (v >= 0 && was >= 0 && v != was) { volume = v; volume_at = SDL_GetTicks(); }
-  if (light_was >= 0 && light != light_was) light_at = SDL_GetTicks();
+  if (v >= 0 && was >= 0 && v != was) { level = v; level_light = 0; level_at = SDL_GetTicks(); }
+  if (light_was >= 0 && light != light_was) {
+    light_at = SDL_GetTicks();
+    if (light >= 0 && light <= 10) { level = light; level_light = 1; level_at = light_at; }
+  }
   was = v; light_was = light;
 }
 // MENU held is NextUI's brightness key (with the volume buttons): only a short press that changed nothing quits.
@@ -2163,7 +2170,7 @@ static void sleep_shut(void) {
 static int at_rest(int held) {
   Uint32 now = SDL_GetTicks();
   return (screen == SCR_BROWSE || screen == SCR_OPTIONS || screen == SCR_HELP || (screen == SCR_PLAY && player_paused())) &&
-         held < 0 && now - awake_at > 1000 && now >= toast_until && !notice_at && !volume_at && !busy_shown && !picker_shown && !job_th && !jf_loading;
+         held < 0 && now - awake_at > 1000 && now >= toast_until && !notice_at && !level_at && !busy_shown && !picker_shown && !job_th && !jf_loading;
 }
 // SDL_WaitEventTimeout looks every millisecond on these screens (fbdev); in the menus every 8 will do.
 static int wait_event(SDL_Event *e, int ms) {
@@ -2347,7 +2354,7 @@ int main(int argc, char **argv) {
       volume_watch();
       int fresh = player_active() && player_frame();
       if (screen == SCR_PLAY && !fresh && !player_paused() && !on_bar && SDL_GetTicks() >= overlay_until + DOT_SLIDE_MS + 50 &&
-          !notice_at && !volume_at && !busy_shown && !picker_shown && !lost_tries && player_buffering() < 0) continue;
+          !notice_at && !level_at && !busy_shown && !picker_shown && !lost_tries && player_buffering() < 0) continue;
       frame_at = SDL_GetTicks();
       title_scrolls = 0;
       draw();
