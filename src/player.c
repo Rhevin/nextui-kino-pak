@@ -413,7 +413,8 @@ void player_add_sub(const char *url, const char *title, const char *lang) {
 }
 
 void player_open(const char *path, double start, int again) {
-  char opt[64]; snprintf(opt, sizeof opt, "start=%.1f,pause=%s", start > 0 ? start : 0, again ? "yes" : "no");
+  // From the card: with its read-ahead full, mpv would wake for every packet to top it up. It refills at 60 s left instead.
+  char opt[96]; snprintf(opt, sizeof opt, "start=%.1f,pause=%s%s", start > 0 ? start : 0, again ? "yes" : "no", strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60");
   if (!again) keep_sid = keep_aid = -1;
   player_apply_settings();
   if (loaded && !stopping) replaced++;   // the open one ends with STOP first (after a stop, that end is the stop's)
