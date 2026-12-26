@@ -533,7 +533,6 @@ static double aspect_target(double fa) {
   if (settings.aspect == ASPECT_STRETCH) return (double)W / H;
   return fa;
 }
-static int aspect_reshapes(void) { return settings.aspect == ASPECT_4_3 || settings.aspect == ASPECT_16_9 || settings.aspect == ASPECT_STRETCH; }
 
 SDL_Texture *player_texture(SDL_Rect *src, SDL_Rect *d) {
   if (!tex) return NULL;
@@ -603,7 +602,7 @@ void player_apply_settings(void) {
   setp("deinterlace", settings.deint == DEINT_ON ? "yes" : "no");
   if (settings.deint == DEINT_AUTO) deint_checked = 0;
   setp("sub-visibility", settings.subs ? "yes" : "no");
-  setp("keepaspect", aspect_reshapes() ? "no" : "yes");   // 4:3, 16:9, Stretch: the picture fills the frame (player_frame)
+  setp("keepaspect", "no");   // player_frame asks for the right shape already; fitting the film into it again left a strip at the edge
   char sc[16]; snprintf(sc, sizeof sc, "%.2f", SUBSIZE_SCALE[settings.subsize]);
   setp("sub-scale", sc);
   char slang[16]; snprintf(slang, sizeof slang, "%s%s%s", settings.prefer1, *settings.prefer2 ? "," : "", settings.prefer2);
