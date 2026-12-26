@@ -252,7 +252,7 @@ static int count_dir(const char *path) {
 
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 
-static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
+static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3", "Show - 02" (anime; also "- 02v2")
   for (const char *p = n; *p; p++) {
     if ((*p == 's' || *p == 'S') && isdigit((unsigned char)p[1])) {
       const char *q = p + 1; while (isdigit((unsigned char)*q)) q++;
@@ -260,6 +260,11 @@ static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
     }
     if (isdigit((unsigned char)*p) && (p[1] == 'x' || p[1] == 'X') && isdigit((unsigned char)p[2]) && (p == n || !isalnum((unsigned char)p[-1]))) return 1;
     if (!strncasecmp(p, "episode", 7) || (!strncasecmp(p, "ep", 2) && (p[2] == ' ' || p[2] == '.') && isdigit((unsigned char)p[3]) && (p == n || !isalpha((unsigned char)p[-1])))) return 1;
+    if (!strncmp(p, " - ", 3) && isdigit((unsigned char)p[3]) && isdigit((unsigned char)p[4])) {   // not a year: 2 or 3 digits
+      const char *q = p + 5; if (isdigit((unsigned char)*q)) q++;
+      if (*q == 'v' && isdigit((unsigned char)q[1])) q += 2;
+      if (!*q || *q == '.' || !strncmp(q, " [", 2) || !strncmp(q, " (", 2) || !strncmp(q, " - ", 3) || !strncmp(q, " END", 4)) return 1;
+    }
   }
   return 0;
 }
@@ -1464,7 +1469,7 @@ static void draw_options(void) {
     y = dot_panel(dot, 40, 108, CW, dot_panel_h(DOT_CHIP_H + 24 + 4 * P - 8) - 46, NULL);
     dot_chips(dot, x, y + 4, cw, ASPECT_NAMES, NASPECT, settings.aspect, opt_sel == O_ASPECT ? settings.aspect : -1);
     y += DOT_CHIP_H + 24;
-    dot_opt_slider(dot, x, y, cw, "Brightness", (settings.brightness + 50) / 100.f, f[O_BRIGHT]);
+    dot_opt_slider(dot, x, y, cw, "Film brightness", (settings.brightness + 50) / 100.f, f[O_BRIGHT]);
     dot_opt_slider(dot, x, y + P, cw, "Contrast", (settings.contrast + 50) / 100.f, f[O_CONTRAST]);
     dot_opt(dot, x, y + 2 * P, cw, "Deinterlace", DEINTS[settings.deint], f[O_DEINT]);
     char fname[32]; snprintf(fname, sizeof fname, "%s", FILTER_NAMES[settings.filter]);
