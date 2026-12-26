@@ -8,6 +8,7 @@
 #include "jellyfin.h"
 #include <ctype.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -29,7 +30,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_LEFT = SDL_CONTROLLER_BUTTON_DPAD_LEFT, BTN_RIGHT = SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT };
-enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
+enum { O_ASPECT, O_LIGHT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
        O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
@@ -252,7 +253,7 @@ static int count_dir(const char *path) {
 
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 
-static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
+static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3", "Show - 02" (anime; also "- 02v2")
   for (const char *p = n; *p; p++) {
     if ((*p == 's' || *p == 'S') && isdigit((unsigned char)p[1])) {
       const char *q = p + 1; while (isdigit((unsigned char)*q)) q++;
@@ -260,6 +261,11 @@ static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
     }
     if (isdigit((unsigned char)*p) && (p[1] == 'x' || p[1] == 'X') && isdigit((unsigned char)p[2]) && (p == n || !isalnum((unsigned char)p[-1]))) return 1;
     if (!strncasecmp(p, "episode", 7) || (!strncasecmp(p, "ep", 2) && (p[2] == ' ' || p[2] == '.') && isdigit((unsigned char)p[3]) && (p == n || !isalpha((unsigned char)p[-1])))) return 1;
+    if (!strncmp(p, " - ", 3) && isdigit((unsigned char)p[3]) && isdigit((unsigned char)p[4])) {   // not a year: 2 or 3 digits
+      const char *q = p + 5; if (isdigit((unsigned char)*q)) q++;
+      if (*q == 'v' && isdigit((unsigned char)q[1])) q += 2;
+      if (!*q || *q == '.' || !strncmp(q, " [", 2) || !strncmp(q, " (", 2) || !strncmp(q, " - ", 3) || !strncmp(q, " END", 4)) return 1;
+    }
   }
   return 0;
 }
@@ -1449,6 +1455,7 @@ static void draw_picker(void) {
   picker_shown = picker_on || pk.slide.v > 0;
 }
 
+static int screen_light(void);
 static void draw_options(void) {
   int night = opt_back == SCR_PLAY;
   if (night) { draw_video(); dot_scrim(dot); }
@@ -1461,10 +1468,12 @@ static void draw_options(void) {
   static DotSwitch sw; draw_tabs(&sw, TAB_NAMES, NTABS, tab);
   int P = DOT_OPT_PITCH, x = 70, cw = CW - 60, y;
   if (tab == 0) {
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(DOT_CHIP_H + 24 + 4 * P - 8) - 46, NULL);
+    int light = screen_light();
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(DOT_CHIP_H + 24 + (light < 0 ? 4 : 5) * P - 8) - 46, NULL);
     dot_chips(dot, x, y + 4, cw, ASPECT_NAMES, NASPECT, settings.aspect, opt_sel == O_ASPECT ? settings.aspect : -1);
     y += DOT_CHIP_H + 24;
-    dot_opt_slider(dot, x, y, cw, "Brightness", (settings.brightness + 50) / 100.f, f[O_BRIGHT]);
+    if (light >= 0) { dot_opt_slider(dot, x, y, cw, "Screen brightness", light / 10.f, f[O_LIGHT]); y += P; }
+    dot_opt_slider(dot, x, y, cw, light < 0 ? "Brightness" : "Film brightness", (settings.brightness + 50) / 100.f, f[O_BRIGHT]);
     dot_opt_slider(dot, x, y + P, cw, "Contrast", (settings.contrast + 50) / 100.f, f[O_CONTRAST]);
     dot_opt(dot, x, y + 2 * P, cw, "Deinterlace", DEINTS[settings.deint], f[O_DEINT]);
     char fname[32]; snprintf(fname, sizeof fname, "%s", FILTER_NAMES[settings.filter]);
@@ -1645,6 +1654,7 @@ static void draw_skip(float e) {   // e: how far up the band is (the button ride
 static void draw_level(void) {
   Uint32 age = SDL_GetTicks() - level_at;
   if (age >= DOT_NOTICE_MS) { level_at = 0; return; }
+  if (level_light && screen == SCR_OPTIONS && opt_tab(opt_sel) == 0) return;   // its slider shows it
   char n[8]; snprintf(n, sizeof n, "%d", level);
   int bar = 20 * DOT_DOT_PITCH, w = 80 + bar + 90, h = 72, x = (W - w) / 2, y = 112;   // a dot for each step (brightness: two)
   dot_set_alpha(dot, age > DOT_NOTICE_MS - 300 ? (DOT_NOTICE_MS - age) / 300.f : 1);
@@ -1721,8 +1731,10 @@ static void close_options(void) {
 
 static int clampi(int v, int a, int b) { return v < a ? a : v > b ? b : v; }
 
+static void set_screen_light(int v);
 static void change_option(int dir) {
   switch (opt_sel) {
+    case O_LIGHT: set_screen_light(clampi(screen_light() + dir, 0, 10)); return;   // NextUI's, not in Kino's settings
     case O_ASPECT: settings.aspect = (settings.aspect + NASPECT + dir) % NASPECT; break;
     case O_BRIGHT: settings.brightness = clampi(settings.brightness + 5 * dir, -50, 50); break;
     case O_CONTRAST: settings.contrast = clampi(settings.contrast + 5 * dir, -50, 50); break;
@@ -1831,7 +1843,8 @@ static void on_button(int b) {
       case BTN_X: help_back = SCR_OPTIONS; help_tab = opt_back == SCR_PLAY; screen = SCR_HELP; break;
       case BTN_UP: case BTN_DOWN: {   // within the tab, round
         int t = opt_tab(opt_sel), a = TAB_FIRST[t], n = TAB_FIRST[t + 1] - a;
-        opt_sel = a + (opt_sel - a + n + (b == BTN_UP ? -1 : 1)) % n; break;
+        do opt_sel = a + (opt_sel - a + n + (b == BTN_UP ? -1 : 1)) % n; while (opt_sel == O_LIGHT && screen_light() < 0);
+        break;
       }
       case BTN_L1: case BTN_R1: opt_sel = TAB_FIRST[(opt_tab(opt_sel) + NTABS + (b == BTN_L1 ? -1 : 1)) % NTABS]; break;
       case BTN_LEFT: change_option(-1); break;
@@ -2125,6 +2138,20 @@ static int nextui_volume(int *light) {
   *light = set[BRIGHTNESS];
   int v = set[JACK] || set[SINK] ? set[HEADPHONES] : set[SPEAKER];
   return v >= 0 && v <= 20 ? v : -1;
+}
+static int screen_light(void) { int l; nextui_volume(&l); return l > 10 ? -1 : l; }   // 0-10, -1: not known here
+// Through NextUI's own library, as its keymon does for MENU + volume: it sets the panel, tells the other apps and saves.
+static void set_screen_light(int v) {
+  static void (*set)(int); static int tried;
+  if (screen_light() < 0 || v == screen_light()) return;
+  if (!tried) {
+    tried = 1;
+    void *lib = dlopen("libmsettings.so", RTLD_NOW);
+    void (*init)(void) = lib ? (void (*)(void))dlsym(lib, "InitSettings") : NULL;
+    set = lib ? (void (*)(int))dlsym(lib, "SetBrightness") : NULL;
+    if (init && set) init(); else { set = NULL; fprintf(stderr, "brightness: %s\n", dlerror()); }
+  }
+  if (set) set(v); else show_toast("Use MENU + volume here");
 }
 static void volume_watch(void) {
   static int was = -1, light_was = -1;
