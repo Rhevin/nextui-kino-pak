@@ -45,6 +45,7 @@ enum { RES_NEW, RES_PARTIAL, RES_SEEN };
 void store_open(const char *user_dir);
 int store_resume(const char *path, double *pos, double *dur);       // RES_*
 void store_set_resume(const char *path, double pos, double dur);    // pos near the end marks it seen
+const char *store_recent(int i);                                    // the i-th last played file, 0 the newest; NULL: no more
 void store_save(void);
 
 enum { ASPECT_ORIGINAL, ASPECT_4_3, ASPECT_16_9, ASPECT_STRETCH, ASPECT_ZOOM, ASPECT_NOBARS, NASPECT };   // saved by number: new ones last
@@ -66,7 +67,9 @@ typedef struct {
   int autonext;                              // play the next episode when one ends (after a countdown)
   int dim;                                   // DIM_*: darker than the screen's lowest brightness (START)
   int hidden;                                // list files and folders whose names start with a dot
+  int recent;                                // how many last played films Videos begins with, 0: none
 } Settings;
+#define RECENT_MAX 10
 enum { DIM_OFF, DIM_LOW, DIM_MEDIUM, DIM_HIGH, NDIM };
 extern const char *DIM_NAMES[NDIM];
 enum { SUBSIZE_S, SUBSIZE_M, SUBSIZE_L, SUBSIZE_XL, NSUBSIZE };

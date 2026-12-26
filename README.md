@@ -20,6 +20,7 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), film brightness, contrast and deinterlacing.
 - **Night dim:** makes the screen darker than its lowest brightness, in three steps (**START**, or Options → Device).
+- **Recently played:** `Videos` begins with the last 3 films and episodes you played from it. Options → Device changes how many (up to 10), or turns it off.
 - **Hidden files:** Options → Device lists files and folders whose names start with a dot.
 - **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`); on H700 (`h700`) H.264 and 8-bit or 10-bit HEVC. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
 
