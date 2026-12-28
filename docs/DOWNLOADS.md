@@ -1,6 +1,6 @@
 # Jellyfin downloads: plan
 
-2026-12-28. Steps 0 and 1 are built: one film or episode at a time, as the original file.
+2026-12-28. Steps 0 to 2 are built: films and episodes, as the original file or made small by the server.
 
 ## The idea
 
@@ -25,15 +25,18 @@ Characters exFAT/FAT32 can't store (`: ? * " < > | / \`) are taken out of the na
 
 The download card:
 
-    Download
     Film name (2024)
-    Size      < SMALL · about 1.8 GB >        (◀ ▶: Small / Original)
-    Free on the card: 22 GB
-    A download   B cancel
+    SMALL
+    Up to 1.9 GB
+    22 GB free · takes about 40 min
+    ◀▶ Original   A Download   B Back
 
-- **Small:** the server converts to H.264, stereo, 2 Mbit/s, at most 720p. A two-hour film is about 1.8 GB.
+- **Small:** the server converts to H.264, stereo, at most 720p and 2 Mbit/s. That's a limit: real films came to 0.9-1.8
+  Mbit/s, so the card says "up to", and while it comes in, "about". One sound track: the language chosen in Options. Its
+  subtitles come as files, also the ones inside the film, the languages chosen in Options first and 8 at most.
 - **Original:** the file as it is. Offered only when the handheld can play it without conversion.
-- The last choice is remembered.
+- Small is offered when it saves at least a fifth, or when there's no other way. The last choice is remembered; small at first.
+- The time shows once Kino has measured the speed.
 
 In lists and grids an item shows a mark: `▼ QUEUED`, `▼ 43%`, `▼ FAILED` or `ON CARD`. The Jellyfin row in Videos shows the
 per cent of the one coming in, and how many are left. R2 on a file in `Videos/Downloads` deletes it, also without Wi-Fi.
@@ -45,8 +48,8 @@ per cent of the one coming in, and how many are left. R2 on a file in `Videos/Do
 - **Kino has to be open.** Closing it pauses the queue; it goes on next time. Downloads also pause while a film
   streams from Jellyfin. That the handheld stays awake through a long download has to be checked on both devices.
 - **Original:** `/Videos/{id}/stream?static=true` with `Range`, so it goes on where it broke off.
-- **Small:** the HLS stream Kino already asks for, one segment at a time, added to one `.ts` file. The position is
-  saved after each whole segment, so it can go on from there. (Our FFmpeg has no muxers, so no MKV.)
+- **Small:** the HLS stream Kino already asks for, one segment at a time, added to one `.ts` file. Only
+  whole segments are written, and the list knows how many, so it goes on from there with a new converter. (Our FFmpeg has no muxers, so no MKV.)
 - Written as `name.part`, flushed regularly, renamed when complete and the length is right.
 - `jf_playback` keeps the session, sound tracks and subtitles in globals. Downloads need their own, or starting a film
   would stop the download's converter. This has to be split first.
@@ -62,6 +65,7 @@ per cent of the one coming in, and how many are left. R2 on a file in `Videos/Do
 | Films over 4 GB on a FAT32 card | Says so on the card, offers Small |
 | Power cut in the middle | Only the `.part` file is at risk. The Brick's card has been damaged before, so writes are flushed and Kino closes the file before it quits |
 | Film removed from the server | Marked as failed, the rest go on |
+| The server fails to convert it | Four tries, then marked as failed. A piece missing at the very end is fine: the playlist can be a little longer than the film |
 | Logged out | The queue waits for the login; downloaded films still play |
 
 ## Steps
@@ -71,7 +75,7 @@ Each step works on its own and is tested on the Brick and the RG35XX H before th
 0. **Measure first:** download speed to the card on both, playing while downloading, and whether a joined `.ts`
    file seeks and scrubs well. If it doesn't, Small needs FFmpeg's MKV muxer.
 1. *(done)* **One film or episode, original size.** Queue, resume after a break, marks, delete, cover and subtitles.
-2. **Small size**, converted by the server.
+2. *(done)* **Small size**, converted by the server.
 3. **Positions and watched** back to Jellyfin.
 4. **Whole seasons**, R2 on a season.
 5. **Later, maybe:** keep the next 3 episodes ready and delete the seen ones.

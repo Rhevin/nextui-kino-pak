@@ -1,5 +1,5 @@
 // Jellyfin downloads: see download.h. The film comes in as "name.part" and gets its name when it's whole, so a film in
-// the list can always be played. Every SYNC_BYTES the card is made to write what it has, and only what's known to be
+// the list can always be played. A small one comes as pieces from the server's converter, put after each other. Every SYNC_BYTES the card is made to write what it has, and only what's known to be
 // written counts after a power cut: the file is cut back to there and goes on (Range).
 #include "download.h"
 #include "kino.h"
@@ -20,26 +20,28 @@
 #define KEEP_FREE (500LL << 20)   // always left on the card
 #define BLOCK (256 << 10)
 
-typedef struct { DlItem d; int tries; Uint32 retry_at; } Ent;
+typedef struct { DlItem d; int tries; Uint32 retry_at; int64_t safe; int safe_piece; } Ent;   // safe: of done and piece, what the card has for certain
 static Ent *ents; static int nents, cap;
 static SDL_mutex *mx; static SDL_cond *cv; static SDL_Thread *th;
 static volatile int quitting, holding, cancel;   // cancel: the one coming in is to be deleted
 static char list_path[1100], folder[1024];
 static volatile unsigned changes;
-static volatile double speed;
+static volatile double speed[2];   // bytes a second; [1] small: of `most`, so it's the film's length that counts
 
 static Ent *find(const char *id) { for (int i = 0; i < nents; i++) if (!strcmp(ents[i].d.id, id)) return &ents[i]; return NULL; }
 static void part_of(const DlItem *d, char *out, size_t n) { snprintf(out, n, "%s.part", d->path); }
 static int64_t file_size(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode) ? (int64_t)st.st_size : -1; }
 
-// --- the list: "state<TAB>size<TAB>done<TAB>id<TAB>series id<TAB>path<TAB>title<TAB>why" (state: wait, done, failed) ----
+// --- the list: "state<TAB>size<TAB>done<TAB>id<TAB>series id<TAB>path<TAB>title<TAB>why<TAB>small|orig<TAB>piece<TAB>
+// pieces<TAB>most<TAB>audio" (state: wait, done, failed, gone)
 static void list_save(void) {   // under mx
   char tmp[1110]; snprintf(tmp, sizeof tmp, "%s.tmp", list_path);
   FILE *f = fopen(tmp, "w"); if (!f) return;
   for (int i = 0; i < nents; i++) {
     DlItem *d = &ents[i].d;
-    fprintf(f, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\n", d->state == DL_DONE ? "done" : d->state == DL_FAILED ? "failed" : d->state == DL_GONE ? "gone" : "wait",
-            (long long)d->size, (long long)d->done, d->id, d->series_id, d->path, d->title, d->why);
+    fprintf(f, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%lld\t%d\n", d->state == DL_DONE ? "done" : d->state == DL_FAILED ? "failed" : d->state == DL_GONE ? "gone" : "wait",
+            (long long)d->size, (long long)ents[i].safe, d->id, d->series_id, d->path, d->title, d->why, d->small ? "small" : "orig", ents[i].safe_piece,
+            d->pieces, (long long)d->most, d->audio);
   }
   fflush(f); fsync(fileno(f));
   int bad = ferror(f);
@@ -56,21 +58,23 @@ static void list_load(void) {
   char line[1600];
   while (fgets(line, sizeof line, f)) {
     line[strcspn(line, "\r\n")] = 0;
-    char *v[8], *p = line; int n = 0;
-    while (n < 8 && p) v[n++] = strsep(&p, "\t");
+    char *v[13], *p = line; int n = 0;
+    while (n < 13 && p) v[n++] = strsep(&p, "\t");
     if (n < 8 || !*v[3] || *v[5] != '/') continue;
     DlItem d = { 0 };
     d.state = !strcmp(v[0], "done") ? DL_DONE : !strcmp(v[0], "failed") ? DL_FAILED : !strcmp(v[0], "gone") ? DL_GONE : DL_WAIT;
     d.size = atoll(v[1]); d.done = atoll(v[2]);
     snprintf(d.id, sizeof d.id, "%s", v[3]); snprintf(d.series_id, sizeof d.series_id, "%s", v[4]);
     snprintf(d.path, sizeof d.path, "%s", v[5]); snprintf(d.title, sizeof d.title, "%s", v[6]); snprintf(d.why, sizeof d.why, "%s", v[7]);
+    if (n == 13) { d.small = !strcmp(v[8], "small"); d.piece = atoi(v[9]); d.pieces = atoi(v[10]); d.most = atoll(v[11]); d.audio = atoi(v[12]); }
     if (d.state == DL_DONE && file_size(d.path) < 0) continue;   // deleted on a computer
     if (d.state != DL_DONE) {
       char part[910]; part_of(&d, part, sizeof part);
       int64_t have = file_size(part);
-      if (have < d.done) d.done = have > 0 ? have : 0;
+      if (have < d.done) d.done = have > 0 && !d.small ? have : 0;   // small: only whole pieces, and where they end isn't known
+      if (!d.done) d.piece = 0;
     }
-    ent_new()->d = d;
+    Ent *e = ent_new(); e->d = d; e->safe = d.done; e->safe_piece = d.piece;
   }
   fclose(f);
 }
@@ -145,81 +149,182 @@ static void delete_files(const DlItem *d) {
 static int stop_now(void *u) { (void)u; return quitting || holding || cancel; }
 static const AVIOInterruptCB CB = { stop_now, NULL };
 
-static int open_url(AVIOContext **io, const char *url, int64_t from) {
+static int open_url(AVIOContext **io, const char *url, int64_t from, int secs) {
   char hdr[600]; jf_auth_headers(hdr, sizeof hdr);
   AVDictionary *o = NULL;
   av_dict_set(&o, "headers", hdr, 0);
-  av_dict_set(&o, "timeout", "15000000", 0);
+  av_dict_set_int(&o, "timeout", secs * 1000000LL, 0);
   if (from > 0) av_dict_set_int(&o, "offset", from, 0);
   int r = avio_open2(io, url, AVIO_FLAG_READ, &CB, &o);
   av_dict_free(&o);
   return r;
 }
 
-static void small_file(const char *url, const char *path) {   // a cover or a subtitle: nice to have, never a reason to fail
-  if (file_size(path) > 0) return;
+static int small_file(const char *url, const char *path, int secs) {   // a cover or a subtitle: nice to have, never a reason to fail
+  if (file_size(path) > 0) return 1;
   AVIOContext *io = NULL; char tmp[1200]; snprintf(tmp, sizeof tmp, "%s.tmp", path);
-  if (open_url(&io, url, 0) < 0) return;
+  if (open_url(&io, url, 0, secs) < 0) return 0;
   FILE *f = fopen(tmp, "wb"); unsigned char b[8192]; int got = 0; long all = 0;
   while (f && all < (16 << 20) && (got = avio_read(io, b, sizeof b)) > 0) { all += got; if (fwrite(b, 1, got, f) != (size_t)got) { all = 0; break; } }
   avio_closep(&io);
-  if (!f) return;
-  if (fclose(f) || got != AVERROR_EOF || !all || rename(tmp, path)) unlink(tmp);
+  if (!f) return 0;
+  if (fclose(f) || got != AVERROR_EOF || !all || rename(tmp, path)) { unlink(tmp); return 0; }
+  return 1;
 }
-static void small_files(const DlItem *d, const JfFile *f) {
+static void small_files(const DlItem *d, const JfFile *f, int last) {
   char base[900], p[1000], url[1400];
   snprintf(base, sizeof base, "%s", d->path);
   char *x = strrchr(base, '.'); if (x) *x = 0;
   if (*d->series_id) {   // the series' cover, for its folder (Videos/Downloads/<series>)
     snprintf(p, sizeof p, "%s", d->path);
     char *s = strchr(p + strlen(folder) + 1, '/');
-    if (s) { snprintf(s, sizeof p - (s - p), "/poster.jpg"); jf_cover_url(d->series_id, url, sizeof url); small_file(url, p); }
-  } else { snprintf(p, sizeof p, "%s.jpg", base); jf_cover_url(d->id, url, sizeof url); small_file(url, p); }
+    if (s) { snprintf(s, sizeof p - (s - p), "/poster.jpg"); jf_cover_url(d->series_id, url, sizeof url); small_file(url, p, 15); }
+  } else { snprintf(p, sizeof p, "%s.jpg", base); jf_cover_url(d->id, url, sizeof url); small_file(url, p, 15); }
   for (int i = 0; i < f->nsubs && !stop_now(NULL); i++) {
     int same = 0;   // two in the same language: "name.en.srt", "name.2.en.srt"
     for (int k = 0; k < i; k++) same += !strcmp(f->subs[k].lang, f->subs[i].lang);
     char num[8] = ""; if (same) snprintf(num, sizeof num, ".%d", same + 1);
     snprintf(p, sizeof p, "%s%s%s%s.%s", base, num, *f->subs[i].lang ? "." : "", f->subs[i].lang, f->subs[i].ext);
-    small_file(f->subs[i].url, p);
+    if (!small_file(f->subs[i].url, p, last ? 180 : 20) && !last) break;   // the server takes them out of the film first, that can take minutes: at the end
   }
 }
 
 static int64_t room(const char *dir) { struct statfs s; return statfs(dir, &s) ? -1 : (int64_t)s.f_bavail * s.f_bsize; }
-static void progress(const char *id, int64_t size, int64_t done, int synced) {
+static void progress(const DlItem *d, int synced) {
   SDL_LockMutex(mx);
-  Ent *e = find(id);
-  if (e) { e->d.size = size; e->d.done = done; if (synced) list_save(); }
+  Ent *e = find(d->id);
+  if (e) {
+    e->d.size = d->size; e->d.done = d->done; e->d.piece = d->piece; e->d.pieces = d->pieces;
+    if (synced) { e->safe = d->done; e->safe_piece = d->piece; list_save(); }
+  }
   SDL_UnlockMutex(mx);
 }
 
-enum { R_DONE, R_STOPPED, R_NET, R_FAILED };
+static void measured(int small, double now) { speed[small] = speed[small] > 0 ? speed[small] * .7 + now * .3 : now; }
+
+enum { R_DONE, R_STOPPED, R_NET, R_SERVER, R_FAILED };   // R_SERVER: it answers, but without the film: a few tries
+static int no_card(char *why, size_t wn) {
+  snprintf(why, wn, errno == ENOSPC ? "The card is full" : errno == EFBIG ? "Too big for this card (FAT32)" : "Can't write to the card");
+  return R_FAILED;
+}
+static int part_open(const DlItem *d, const char *part) {   // cut back to what's known to be there
+  mkdirs(d->path);
+  int fd = open(part, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+  if (fd >= 0 && (ftruncate(fd, d->done) || lseek(fd, d->done, SEEK_SET) != d->done)) { int e = errno; close(fd); errno = e; fd = -1; }
+  return fd;
+}
+static int put(int fd, const unsigned char *b, int n) {
+  int w = 0;
+  while (w < n) { ssize_t k = write(fd, b + w, n - w); if (k < 0 && errno == EINTR) continue; if (k <= 0) break; w += (int)k; }
+  return w == n;
+}
+static int sync_part(const DlItem *d, int fd, char *why, size_t wn) {   // 0: the card can't take more
+  if (fsync(fd)) { no_card(why, wn); return 0; }
+  progress(d, 1);
+  int64_t left = room(folder);
+  if (left >= 0 && left < KEEP_FREE / 4) { snprintf(why, wn, "The card is full"); return 0; }
+  return 1;
+}
+static int part_end(DlItem *d, int fd, int r, const JfFile *f, char *why, size_t wn) {   // closes it; whole: it gets its name
+  if (fsync(fd) && r != R_FAILED) r = no_card(why, wn);
+  if (close(fd) && r == R_DONE) r = no_card(why, wn);
+  if (r != R_DONE) return r;
+  small_files(d, f, 1);   // those that didn't come the first time
+  char part[910]; part_of(d, part, sizeof part);
+  if (file_size(part) != d->size || rename(part, d->path)) { d->done = 0; d->piece = 0; r = no_card(why, wn); }
+  return r;
+}
+
+// One piece of a small film, whole or not at all: its bytes, or FFmpeg's error (0: empty).
+static int get_piece(const char *url, unsigned char **b, int *cap) {
+  AVIOContext *io = NULL;
+  int e = open_url(&io, url, 0, 60);   // the first one waits for the converter to get there
+  if (e < 0) return e;
+  int n = 0, got;
+  for (;;) {
+    if (n + 65536 > *cap) {
+      if (*cap >= 64 << 20) { n = 0; got = AVERROR_INVALIDDATA; break; }
+      int c = *cap ? *cap * 2 : 1 << 20; unsigned char *x = realloc(*b, c);
+      if (!x) { got = AVERROR(ENOMEM); break; }
+      *b = x; *cap = c;
+    }
+    if ((got = avio_read(io, *b + n, 65536)) <= 0) break;
+    n += got;
+  }
+  avio_closep(&io);
+  if (got != AVERROR_EOF && got) return got;
+  return n && (**b != 0x47 || n % 188) ? AVERROR_INVALIDDATA : n;   // a .ts is packets of 188 bytes that begin with 0x47
+}
+static int http_error(int e) { return e == AVERROR_HTTP_NOT_FOUND || e == AVERROR_HTTP_BAD_REQUEST || e == AVERROR_HTTP_FORBIDDEN || e == AVERROR_HTTP_OTHER_4XX || e == AVERROR_HTTP_SERVER_ERROR; }
+static int fetch_small(DlItem *d, char *why, size_t wn) {
+  JfSmall s; JfFile f = { 0 };
+  int how = jf_small_open(d->id, d->audio, &s, &f, &CB);
+  if (how != JF_FILE_OK) {
+    if (stop_now(NULL)) return R_STOPPED;
+    if (how == JF_FILE_GONE) snprintf(why, wn, "It isn't on the server any more");
+    else if (how == JF_FILE_CONVERT) snprintf(why, wn, "The server won't convert it");
+    else return R_NET;
+    return R_FAILED;
+  }
+  if (d->pieces != s.n) { d->pieces = s.n; d->done = d->piece = 0; progress(d, 1); }   // new, or cut up differently than when it began
+  char part[910]; part_of(d, part, sizeof part);
+  int fd = part_open(d, part);
+  if (fd < 0) { jf_small_close(&s); return no_card(why, wn); }
+  fprintf(stderr, "download: %.8s small, from piece %d of %d (%.1f MB)\n", d->id, d->piece, d->pieces, d->done / 1e6);
+  small_files(d, &f, 0);
+  unsigned char *b = NULL; int cap = 0, r = R_DONE;
+  int64_t synced = d->done, each = d->most / s.n; int mark = -1; Uint32 t0 = 0;
+  while (d->piece < s.n) {
+    int got = stop_now(NULL) ? AVERROR_EXIT : get_piece(s.piece[d->piece], &b, &cap);
+    if (got <= 0) {
+      if (stop_now(NULL)) { r = R_STOPPED; break; }
+      // The playlist is made from the film's length on paper, and can have a piece more at the end than there is film
+      if (d->piece >= s.n - 2 && d->piece > 10 && (!got || http_error(got))) { fprintf(stderr, "download: ends at piece %d of %d\n", d->piece, s.n); break; }
+      fprintf(stderr, "download: piece %d: %s\n", d->piece, got ? av_err2str(got) : "empty");
+      r = !got || http_error(got) || got == AVERROR_INVALIDDATA ? R_SERVER : R_NET; break;
+    }
+    if (!put(fd, b, got)) { r = no_card(why, wn); break; }
+    d->done += got; d->piece++;
+    // The size so far, and the rest like that; the first minutes (titles, a dark opening) don't decide it alone
+    d->size = d->done + (s.n - d->piece) * ((d->done + 60 * each) / (d->piece + 60));
+    if (d->done - synced >= SYNC_BYTES) { if (!sync_part(d, fd, why, wn)) { r = R_FAILED; break; } synced = d->done; }
+    else progress(d, 0);
+    Uint32 t = SDL_GetTicks();
+    if (mark < 0) mark = d->piece, t0 = t;   // from the second one: the first had to wait
+    else if (t - t0 >= 5000) { measured(1, (double)(d->piece - mark) * each * 1000 / (t - t0)); mark = d->piece; t0 = t; }
+  }
+  free(b);
+  jf_small_close(&s);
+  if (r == R_DONE) d->size = d->done;
+  r = part_end(d, fd, r, &f, why, wn);
+  if (r == R_SERVER) snprintf(why, wn, "The server couldn't convert it");
+  return r;
+}
+
 static int fetch(DlItem *d, char *why, size_t wn) {   // d: a copy; the list is updated through progress()
+  if (d->small) return fetch_small(d, why, wn);
   JfFile f; int how = jf_file(d->id, &f, &CB);
   if (stop_now(NULL)) return R_STOPPED;
   if (how == JF_FILE_NOANSWER || how == JF_FILE_LOGIN) return R_NET;
   if (how == JF_FILE_GONE) { snprintf(why, wn, "It isn't on the server any more"); return R_FAILED; }
   if (how == JF_FILE_CONVERT) { snprintf(why, wn, "The server has to convert it"); return R_FAILED; }
-  mkdirs(d->path);
   char part[910]; part_of(d, part, sizeof part);
-  if (d->size != f.size) d->done = 0;   // another file on the server than when it began
-  d->size = f.size;
-  int fd = open(part, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
-  if (fd < 0 || ftruncate(fd, d->done) || lseek(fd, d->done, SEEK_SET) != d->done) {
-    snprintf(why, wn, errno == ENOSPC ? "The card is full" : "Can't write to the card"); if (fd >= 0) close(fd); return R_FAILED;
-  }
-  small_files(d, &f);
+  if (d->size != f.size) { d->size = f.size; d->done = 0; progress(d, 1); }   // another file on the server than when it began
+  int fd = part_open(d, part);
+  if (fd < 0) return no_card(why, wn);
+  small_files(d, &f, 0);
   int r = R_NET; AVIOContext *io = NULL;
-  int e = d->done < d->size ? open_url(&io, f.url, d->done) : 0;
+  int e = d->done < d->size ? open_url(&io, f.url, d->done, 15) : 0;
   if (e == AVERROR_HTTP_NOT_FOUND || e == AVERROR_HTTP_FORBIDDEN) { snprintf(why, wn, "The server won't give it out"); close(fd); return R_FAILED; }
-  if (e < 0 && d->done > 0 && !stop_now(NULL) && open_url(&io, f.url, 0) >= 0) {
+  if (e < 0 && d->done > 0 && !stop_now(NULL) && open_url(&io, f.url, 0, 15) >= 0) {
     if (io->seekable & AVIO_SEEKABLE_NORMAL) avio_closep(&io);   // it does Range: that was the network, what's here is kept
     else {   // something between us and the server doesn't: from the start
       fprintf(stderr, "download: can't go on from %.1f MB, starting over\n", d->done / 1e6);
-      d->done = 0; e = ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) ? -1 : 0;
+      d->done = 0; progress(d, 1); e = ftruncate(fd, 0) || lseek(fd, 0, SEEK_SET) ? -1 : 0;
     }
   }
   int64_t all = io ? avio_size(io) : -1;
-  if (io && all > 0 && all != d->size) { d->size = all; if (d->done) { d->done = 0; avio_closep(&io); progress(d->id, all, 0, 1); close(fd); return R_NET; } }
+  if (io && all > 0 && all != d->size) { d->size = all; if (d->done) { d->done = 0; avio_closep(&io); progress(d, 1); close(fd); return R_NET; } }
   fprintf(stderr, "download: %.8s from %.1f of %.1f MB%s%s\n", d->id, d->done / 1e6, d->size / 1e6, e < 0 ? ": " : "", e < 0 ? av_err2str(e) : "");
   unsigned char *b = malloc(BLOCK);
   int64_t synced = d->done, mark = d->done; Uint32 t0 = SDL_GetTicks();
@@ -228,26 +333,15 @@ static int fetch(DlItem *d, char *why, size_t wn) {   // d: a copy; the list is 
     int64_t want = d->size - d->done;
     int got = avio_read(io, b, want < BLOCK ? (int)want : BLOCK);
     if (got <= 0) { if (stop_now(NULL)) r = R_STOPPED; else fprintf(stderr, "download: broke off at %.1f MB: %s\n", d->done / 1e6, av_err2str(got)); break; }
-    int w = 0; while (w < got) { ssize_t k = write(fd, b + w, got - w); if (k < 0 && errno == EINTR) continue; if (k <= 0) break; w += (int)k; }
-    if (w < got) { snprintf(why, wn, errno == ENOSPC ? "The card is full" : errno == EFBIG ? "Too big for this card (FAT32)" : "Can't write to the card"); r = R_FAILED; break; }
+    if (!put(fd, b, got)) { r = no_card(why, wn); break; }
     d->done += got;
-    if (d->done - synced >= SYNC_BYTES) {
-      if (fsync(fd)) { snprintf(why, wn, "Can't write to the card"); r = R_FAILED; break; }
-      synced = d->done; progress(d->id, d->size, synced, 1);
-      int64_t left = room(folder);
-      if (left >= 0 && left < KEEP_FREE / 4) { snprintf(why, wn, "The card is full"); r = R_FAILED; break; }
-    } else progress(d->id, d->size, d->done, 0);
+    if (d->done - synced >= SYNC_BYTES) { if (!sync_part(d, fd, why, wn)) { r = R_FAILED; break; } synced = d->done; }
+    else progress(d, 0);
     Uint32 t = SDL_GetTicks();
-    if (t - t0 >= 2000) { double now = (d->done - mark) * 1000.0 / (t - t0); speed = speed > 0 ? speed * .7 + now * .3 : now; mark = d->done; t0 = t; }
+    if (t - t0 >= 2000) { measured(0, (d->done - mark) * 1000.0 / (t - t0)); mark = d->done; t0 = t; }
   }
   free(b); avio_closep(&io);
-  if (fsync(fd) && r != R_FAILED) { snprintf(why, wn, "Can't write to the card"); r = R_FAILED; }
-  if (close(fd) && r == R_DONE) { snprintf(why, wn, "Can't write to the card"); r = R_FAILED; }
-  if (r == R_DONE) {
-    small_files(d, &f);   // those that didn't come the first time
-    if (file_size(part) != d->size || rename(part, d->path)) { snprintf(why, wn, "Can't write to the card"); d->done = 0; r = R_FAILED; }
-  }
-  return r;
+  return part_end(d, fd, r, &f, why, wn);
 }
 
 static int worker(void *u) {
@@ -279,8 +373,10 @@ static int worker(void *u) {
     int r = fetch(&d, why, sizeof why);
     SDL_LockMutex(mx);
     if (!(e = find(d.id))) continue;
-    e->d.size = d.size; e->d.done = d.done;
+    e->d.size = d.size; e->d.done = e->safe = d.done; e->d.piece = e->safe_piece = d.piece; e->d.pieces = d.pieces;
     if (e->d.state == DL_GONE) continue;
+    if (r == R_SERVER) r = d.done <= from && e->tries >= 3 ? R_FAILED : R_NET;
+    if (r == R_NET) why[0] = 0;
     e->d.state = r == R_DONE ? DL_DONE : r == R_FAILED ? DL_FAILED : DL_WAIT;
     snprintf(e->d.why, sizeof e->d.why, "%s", why);
     if (r == R_NET) {
@@ -330,15 +426,15 @@ int dl_get_path(const char *path, DlItem *out) {
   SDL_UnlockMutex(mx);
   return s;
 }
-int dl_add(const JfItem *it, const JfFile *f) {
+int dl_add(const JfItem *it, const JfFile *f, int small) {
   if (!th) return 0;
   SDL_LockMutex(mx);
   int ok = !find(it->id);   // still being deleted: not yet
   if (ok) {
-    DlItem d = { .state = DL_WAIT, .size = f->size };
+    DlItem d = { .state = DL_WAIT, .size = small ? f->small : f->size, .small = small, .most = small ? f->small : 0, .audio = small ? f->audio : -1 };
     snprintf(d.id, sizeof d.id, "%s", it->id);
     if (!strcmp(it->type, "Episode")) snprintf(d.series_id, sizeof d.series_id, "%s", it->series_id);
-    make_path(it, f->ext, d.path, sizeof d.path);
+    make_path(it, small ? "ts" : f->ext, d.path, sizeof d.path);
     if (!strcmp(it->type, "Episode") && it->index) snprintf(d.title, sizeof d.title, "S%d · E%d · %.200s", it->season, it->index, it->name);
     else snprintf(d.title, sizeof d.title, "%s", it->name);
     for (char *p = d.title; *p; p++) if (*p == '\t' || *p == '\n' || *p == '\r') *p = ' ';
@@ -371,12 +467,16 @@ int dl_left(int *pct) {
     DlItem *d = &ents[i].d;
     if (d->state != DL_WAIT && d->state != DL_RUN) continue;
     n++;
-    if (d->state == DL_RUN && pct) *pct = d->size > 0 ? (int)(d->done * 100 / d->size) : 0;
+    if (d->state == DL_RUN && pct) *pct = dl_pct(d);
   }
   SDL_UnlockMutex(mx);
   return n;
 }
-double dl_speed(void) { return speed; }
+int dl_pct(const DlItem *d) { return d->small && d->pieces ? (int)(d->piece * 100LL / d->pieces) : d->size > 0 ? (int)(d->done * 100 / d->size) : 0; }
+double dl_secs(const DlItem *d) {
+  double left = d->small ? d->most * (d->pieces ? 1 - (double)d->piece / d->pieces : 1) : d->size - d->done, v = speed[!!d->small];
+  return v > 0 ? left / v : 0;
+}
 int64_t dl_free(void) {
   char up[1024]; snprintf(up, sizeof up, "%s", folder); char *s = strrchr(up, '/'); if (s) *s = 0;   // Videos: always there
   int64_t left = room(up);

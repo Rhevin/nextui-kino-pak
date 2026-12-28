@@ -947,7 +947,7 @@ static int dl_mark(const char *id, char *out, size_t n) {
   DlItem d; int s = dl_get(id, &d);
   if (n) out[0] = 0;
   if (s == DL_DONE) snprintf(out, n, "ON CARD");
-  else if (s == DL_RUN) snprintf(out, n, "▼ %d%%", d.size > 0 ? (int)(d.done * 100 / d.size) : 0);
+  else if (s == DL_RUN) snprintf(out, n, "▼ %d%%", dl_pct(&d));
   else if (s == DL_WAIT) snprintf(out, n, "▼ QUEUED");
   else if (s == DL_FAILED) snprintf(out, n, "▼ FAILED");
   return s;
@@ -1017,7 +1017,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
   if (folder) h[n++] = (DotHint){ "A", "Open" };
   else h[n++] = (DotHint){ "A", resumable ? "Resume" : "Play" };
   char fp[1400]; if (!jf_mode) item_path(cursor, fp, sizeof fp);
-  if (jf_mode && !folder) h[n++] = (DotHint){ "R2", "Download" };
+  if (jf_mode && !folder) h[n++] = (DotHint){ "R2", dl_get(jitems[cursor].id, NULL) == DL_DONE ? "Delete" : "Download" };
   else if (!jf_mode && dl_get_path(fp, NULL)) h[n++] = (DotHint){ "R2", "Delete" };
   h[n++] = (DotHint){ "SELECT", "Sort" };
   h[n++] = (DotHint){ "B", jf_mode || depth ? "Back" : "Quit" };
@@ -1210,7 +1210,7 @@ static void draw_browse(void) {
       if (it->folder) h[n++] = (DotHint){ "A", "Open" };
       else if (it->pos > 0 && !it->played) { h[n++] = (DotHint){ "A", "Resume" }; h[n++] = (DotHint){ "X", "From start" }; }
       else h[n++] = (DotHint){ "A", "Play" };
-      if (!it->folder) h[n++] = (DotHint){ "R2", "Download" };
+      if (!it->folder) h[n++] = (DotHint){ "R2", dl_get(it->id, NULL) == DL_DONE ? "Delete" : "Download" };
     }
     if (jf_grid && !jf_loading && !nitems) h[n++] = (DotHint){ "SELECT", "Sort" };
     h[n++] = (DotHint){ "B", "Back" };
@@ -1719,9 +1719,17 @@ static void draw_next(void) {   // Up next: the episode's picture and names, and
 // The download card (R2). A film that isn't a download: its size and the room on the card, A gets it. One that is: how
 // far it has come, X stops it or deletes it.
 static void size_label(double b, char *out, size_t n) { if (b >= 1e9) snprintf(out, n, "%.1f GB", b / 1e9); else snprintf(out, n, "%.0f MB", b / 1e6); }
+// Which sizes there are: the original when Kino can play it as it is; small when the server says how long the film is, and
+// it saves something (at least a fifth) or there's no other way.
+static int dlc_has(int orig) {
+  if (dlc_how != JF_FILE_OK && dlc_how != JF_FILE_CONVERT) return 0;
+  if (orig) return dlc_how == JF_FILE_OK;
+  return dlc_file.small > 0 && (dlc_how == JF_FILE_CONVERT || dlc_file.small < dlc_file.size * 4 / 5);
+}
+static int dlc_orig(void) { return settings.dlorig ? dlc_has(1) : !dlc_has(0); }   // the one chosen: the last choice, where there is one
 static int dlc_can(char *why, size_t n) {   // 1: A downloads it
-  if (dlc_how != JF_FILE_OK) return 0;
-  return dl_fits(dlc_file.size, why, n);
+  int o = dlc_orig();
+  return dlc_has(o) && dl_fits(o ? dlc_file.size : dlc_file.small, why, n);
 }
 static void draw_download(void) {
   dot_set_ground(dot, settings.ground ? DOT_GROUND_TOPCENTRE : DOT_GROUND_TOPLEFT);
@@ -1735,29 +1743,36 @@ static void draw_download(void) {
   char big[32] = "", head[64] = "", line[160] = "", buf[64], sz[24]; float prog = -1;
   if (st == DL_NONE) {
     if (!dlc_how) snprintf(head, sizeof head, "Asking Jellyfin…");
-    else if (dlc_how == JF_FILE_OK) {
-      snprintf(head, sizeof head, "Size"); size_label(dlc_file.size, big, sizeof big);
+    else if (dlc_has(dlc_orig())) {
+      int o = dlc_orig(); int64_t size = o ? dlc_file.size : dlc_file.small;
+      size_label(size, sz, sizeof sz);
+      snprintf(head, sizeof head, o ? "Original" : "Small"); snprintf(big, sizeof big, o ? "%s" : "Up to %s", sz);
       if (dlc_can(line, sizeof line)) {
-        size_label(dl_free(), sz, sizeof sz); snprintf(line, sizeof line, "%s free on the card", sz);
-        int m = dl_speed() > 0 ? (int)(dlc_file.size / dl_speed() / 60 + .5) : 0;
-        if (m) { size_t l = strlen(line); len_label(m * 60, buf, sizeof buf); snprintf(line + l, sizeof line - l, " · takes about %s", buf); }
+        size_label(dl_free(), sz, sizeof sz); snprintf(line, sizeof line, "%s free", sz);
+        DlItem as = { .small = !o, .size = size, .most = size };
+        int m = (int)(dl_secs(&as) / 60 + .5); size_t l = strlen(line);
+        if (m) { len_label(m * 60, buf, sizeof buf); snprintf(line + l, sizeof line - l, " · takes about %s", buf); }
+        else snprintf(line + l, sizeof line - l, o ? " · the film as it is" : " · converted by the server");
       }
     } else {
       snprintf(head, sizeof head, "Can't be downloaded");
-      snprintf(line, sizeof line, "%s", dlc_how == JF_FILE_CONVERT ? "The server has to convert it first: not possible yet." :
+      snprintf(line, sizeof line, "%s", dlc_how == JF_FILE_CONVERT ? "Kino can't play it, and the server can't convert it." :
                dlc_how == JF_FILE_GONE ? "The server doesn't have the file." : dlc_how == JF_FILE_LOGIN ? "Logged out of Jellyfin." : "Jellyfin didn't answer. Try again in a moment.");
     }
   } else if (st == DL_DONE) { snprintf(head, sizeof head, "On the card"); size_label(d.size, big, sizeof big); snprintf(line, sizeof line, "In Videos/Downloads. It plays without Wi-Fi."); }
   else {
-    prog = d.size > 0 ? (float)((double)d.done / d.size) : 0;
-    snprintf(big, sizeof big, "%d %%", (int)(prog * 100));
+    prog = dl_pct(&d) / 100.f;
+    snprintf(big, sizeof big, "%d %%", dl_pct(&d));
     size_label(d.done, buf, sizeof buf); size_label(d.size, sz, sizeof sz);
     snprintf(head, sizeof head, st == DL_RUN ? "Downloading" : st == DL_FAILED ? "Stopped" : "Waiting");
     if (st == DL_FAILED) snprintf(line, sizeof line, "%s", d.why);
-    else if (st == DL_RUN && dl_speed() > 0) {
-      int m = (int)((d.size - d.done) / dl_speed() / 60 + .5); char left[24]; len_label((m ? m : 1) * 60, left, sizeof left);
-      snprintf(line, sizeof line, "%s of %s · %s left", buf, sz, left);
-    } else snprintf(line, sizeof line, st == DL_WAIT && wifi_state() == WIFI_OFF ? "%s of %s · no Wi-Fi" : "%s of %s", buf, sz);
+    else {
+      if (d.small && !d.pieces) snprintf(line, sizeof line, "up to %s", sz);   // small: the size is a guess until the end
+      else snprintf(line, sizeof line, d.small ? "%s of about %s" : "%s of %s", buf, sz);
+      size_t l = strlen(line); char left[24];
+      if (st == DL_RUN && dl_secs(&d) > 0) { int m = (int)(dl_secs(&d) / 60 + .5); len_label((m ? m : 1) * 60, left, sizeof left); snprintf(line + l, sizeof line - l, " · %s left", left); }
+      else if (st == DL_WAIT && wifi_state() == WIFI_OFF) snprintf(line + l, sizeof line - l, " · no Wi-Fi");
+    }
   }
   dot_card(dot, 40, 96 + r, CW, 528 - DY);
   draw_thumb_area(70, 126 + r, dlc_pic, 0);
@@ -1771,7 +1786,8 @@ static void draw_download(void) {
   dot_text(dot, DOT_BODY_S, line, 70, (*big ? 520 : 426) - DY + r, DOT_LABEL, DOT_LEFT, CW - 60);
   if (prog >= 0) dot_progress(dot, 70, 574 - DY + r, CW - 60, prog, 0);
   dot_set_alpha(dot, 1);
-  DotHint h[3]; int n = 0;
+  DotHint h[4]; int n = 0;
+  if (st == DL_NONE && dlc_has(0) && dlc_has(1)) h[n++] = (DotHint){ "<>", dlc_orig() ? "Small" : "Original" };
   if (st == DL_NONE && dlc_can(line, sizeof line)) h[n++] = (DotHint){ "A", "Download" };
   if (st == DL_FAILED) h[n++] = (DotHint){ "A", "Try again" };
   h[n++] = (DotHint){ "B", "Back" };
@@ -1787,6 +1803,7 @@ static void open_download(void) {   // R2 in the browser
     if (job_th) return;
     dlc_item = jitems[cursor]; dlc_how = 0;
     jf_image_url(&dlc_item, THUMB_W, THUMB_H, dlc_pic, sizeof dlc_pic);
+    snprintf(jf_audio_prefer, sizeof jf_audio_prefer, "%s%s%s", settings.aprefer1, *settings.aprefer2 ? "," : "", settings.aprefer2);
     if (dl_get(dlc_item.id, NULL) == DL_NONE) { snprintf(dlc_ask, sizeof dlc_ask, "%s", dlc_item.id); start_job(J_FILE); }
   } else {   // a downloaded file in Videos/Downloads
     char p[1400]; item_path(cursor, p, sizeof p);
@@ -1800,8 +1817,12 @@ static void open_download(void) {   // R2 in the browser
 }
 static void download_button(int b) {
   int st = dl_get(dlc_item.id, NULL); char why[96];
+  if (b == BTN_LEFT || b == BTN_RIGHT) {
+    if (st == DL_NONE && dlc_has(0) && dlc_has(1)) { settings.dlorig = !dlc_orig(); settings_save(); }
+    return;
+  }
   if (b == BTN_A && st == DL_NONE && dlc_can(why, sizeof why)) {
-    if (!dl_add(&dlc_item, &dlc_file)) { show_toast("Still deleting it: try again in a moment"); return; }
+    if (!dl_add(&dlc_item, &dlc_file, !dlc_orig())) { show_toast("Still deleting it: try again in a moment"); return; }
     show_toast(dl_left(NULL) > 1 ? "Added to the downloads" : "Downloading");
   } else if (b == BTN_A && st == DL_FAILED) dl_retry(dlc_item.id);
   else if (b == BTN_X && st) { dl_remove(dlc_item.id); show_toast(st == DL_DONE ? "Deleted from the card" : st == DL_FAILED ? "Removed" : "Stopped and deleted"); }
