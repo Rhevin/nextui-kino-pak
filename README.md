@@ -39,9 +39,10 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 | **L1 / R1** | Page up / down | Cycle picture filter |
 | **L2 / R2** | | Cycle aspect mode |
 | **START** | Night dim: off, low, medium, high | The same |
-| **SELECT** | Sort covers | Toggle subtitles |
+| **SELECT** (short press) | Sort covers | Toggle subtitles |
 | **MENU** (short press) | Quit | Quit (saves position) |
 | **MENU + volume** | Screen brightness (NextUI) | Screen brightness (NextUI) |
+| **SELECT + volume** | Colour temperature (NextUI) | Colour temperature (NextUI) |
 
 In Options, **L1 / R1** switch tabs and **X** opens the button guide.
 
