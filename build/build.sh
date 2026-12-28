@@ -16,6 +16,9 @@ aarch64-linux-gnu-gcc -O2 -Wall -o build/out/kino src/*.c src/vendor/cJSON.c ui/
   -l:libSDL2_ttf.a -lfreetype \
   -lplacebo -lavfilter -lavformat -lavcodec -lswresample -lswscale -lavutil \
   $(pkg-config --libs sdl2) -lasound -lz -lstdc++ -latomic -lpthread -ldl -lrt -lm
+# only android_guard in cedardec.c may be thread-local: more moves it, and the TrimUIs fall back to software decoding
+tls=$(aarch64-linux-gnu-readelf -lW build/out/kino | awk "/ TLS /{print \$6}")
+[ "$tls" = 0x000020 ] || { echo "thread-local data is $tls bytes, not 0x000020: the video engine would not load (src/cedar/cedardec.c)"; exit 1; }
 cp build/out/kino build/out/kino.debug; aarch64-linux-gnu-strip build/out/kino
 ls -la build/out/kino
 echo needs: $(aarch64-linux-gnu-objdump -p build/out/kino | grep NEEDED | tr -s " " | cut -d" " -f3 | tr "\n" " ")

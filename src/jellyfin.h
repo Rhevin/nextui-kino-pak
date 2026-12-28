@@ -63,3 +63,15 @@ void jf_image_url(const JfItem *it, int w, int h, char *out, size_t n);   // 16:
 // Playback reports: what 0 = started, 1 = progress, 2 = stopped. Runs on its own thread, returns at once.
 void jf_report(int what, const char *item_id, double pos, int paused);
 void jf_report_now(int what, const char *item_id, double pos);   // waits for it (quitting): stopped, converter off
+// The film's own file, for a download (download.c): its size, kind and separate subtitle files. Leaves what jf_playback
+// set up for the film playing alone, so it can run at the same time. cb: gives up when it says so (NULL: never).
+typedef struct {
+  char url[600], ext[8];
+  long long size;
+  int nsubs;
+  struct { char url[600], lang[8], ext[8]; } subs[8];
+} JfFile;
+enum { JF_FILE_OK = 1, JF_FILE_CONVERT, JF_FILE_GONE, JF_FILE_LOGIN, JF_FILE_NOANSWER };   // CONVERT: Kino can't play it as it is
+struct AVIOInterruptCB;
+int jf_file(const char *item_id, JfFile *out, const struct AVIOInterruptCB *cb);
+void jf_cover_url(const char *item_id, char *out, size_t n);   // a 2:3 cover to keep next to the file

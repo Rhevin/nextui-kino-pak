@@ -6,6 +6,7 @@
 #include "kino.h"
 #include "dot.h"
 #include "jellyfin.h"
+#include "download.h"
 #include <ctype.h>
 #include <dirent.h>
 #include <execinfo.h>
@@ -28,7 +29,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_UP = SDL_CONTROLLER_BUTTON_DPAD_UP, BTN_DOWN = SDL_CONTROLLER_BUTTON_DPAD_DOWN,
        BTN_LEFT = SDL_CONTROLLER_BUTTON_DPAD_LEFT, BTN_RIGHT = SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
-enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT };
+enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT, SCR_DOWNLOAD };
 enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
        O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
@@ -119,11 +120,16 @@ typedef struct { char id[40], type[32], name[160]; int cursor; } JfLevel;
 static int jf_mode, jf_depth, jf_loading, jf_playing;
 static JfLevel jstack[MAXDEPTH];
 static JfItem *jitems, playing_jf;
+static int dl_playing;   // a Jellyfin film played from its download: playing is the file, playing_jf the item
+// The download card (R2): asked for from Jellyfin (dlc_item, dlc_file once the server has answered), or a file in
+// Videos/Downloads (dlc_item has only its id and name).
+static JfItem dlc_item; static JfFile dlc_file; static int dlc_how;   // dlc_how: 0 asking, else JF_FILE_*
+static char dlc_pic[1400], dlc_ask[40];
 static JfItem *jall;   // the whole level as listed; jitems is the view of it (the grid's sort / unwatched filter)
 static int nall;
 static Uint32 last_report;
 // Background jobs (network): one at a time.
-enum { J_NONE, J_CONNECT, J_POLL, J_LIST, J_PLAY, J_NEXT };
+enum { J_NONE, J_CONNECT, J_POLL, J_LIST, J_PLAY, J_NEXT, J_FILE };
 static SDL_Thread *job_th;
 static SDL_atomic_t job_done;
 static int job_kind, job_result, job_n;
@@ -443,6 +449,7 @@ static int job_run(void *u) {
       if (job_result) { jf_segments_load(playing_jf.id); jf_trickplay_load(playing_jf.id); }   // skip button; scrub pictures
       break;
     case J_NEXT: job_result = jf_next_episode(&playing_jf, &next_jf); break;
+    case J_FILE: job_result = jf_file(dlc_ask, &dlc_file, NULL); break;
   }
   SDL_AtomicSet(&job_done, 1);
   return 0;
@@ -598,6 +605,8 @@ static void job_finished(void) {
       jf_image_url(&next_jf, THUMB_W, THUMB_H, next_pic, sizeof next_pic);
       media_want(next_pic, NULL, 0);
     }
+  } else if (job_kind == J_FILE) {
+    if (screen == SCR_DOWNLOAD && !strcmp(dlc_ask, dlc_item.id)) dlc_how = job_result;
   } else if (job_kind == J_LIST) {
     jf_loading = 0;
     if (list_back) { list_back = 0; free(job_items); job_items = NULL; jf_leave_level(); return; }
@@ -661,16 +670,33 @@ static void select_path(const char *path) {   // put the cursor on this file if 
 // --- playing --------------------------------------------------------------------------------------------------
 static void show_toast(const char *s) { snprintf(toast, sizeof toast, "%s", s); toast_until = SDL_GetTicks() + 2600; }
 
+static void jf_title(const JfItem *it) {
+  if (!strcmp(it->type, "Episode") && it->index) snprintf(playing_title, sizeof playing_title, "S%d · E%d · %s", it->season, it->index, it->name);
+  else snprintf(playing_title, sizeof playing_title, "%s", it->name);
+}
+static int play_download(const JfItem *it, int from_start) {   // it's on the card: that, not the stream. 0: it isn't
+  DlItem d; double pos = it->pos, p;
+  if (dl_get(it->id, &d) != DL_DONE || !file_exists(d.path)) return 0;
+  playing_jf = *it; dl_playing = 1; jf_playing = 0; jf_transcoded = 0;
+  snprintf(playing, sizeof playing, "%s", d.path); jf_title(it);
+  int st = store_resume(playing, &p, NULL);   // where it was left on this handheld, else the server's place
+  if (st == RES_PARTIAL) pos = p;
+  player_open(playing, from_start ? 0 : pos);
+  preview_source(playing, NULL);
+  opening = 1; screen = SCR_PLAY; on_bar = 0;
+  overlay_until = SDL_GetTicks() + DOT_AUTOHIDE_MS; last_save = SDL_GetTicks();
+  if (wifi_state() != WIFI_OFF) jf_report(0, it->id, from_start ? 0 : pos, 0);
+  return 1;
+}
 static void play_jf(const JfItem *it, int from_start) {   // first ask the server how, on the worker
   if (job_th) return;
+  if (play_download(it, from_start)) return;
   playing_jf = *it; jf_playing = 1; jf_play_from_start = from_start;
   jf_audio_want = -1;   // a new film: its sound by Prefer (or the server's pick), not the last film's choice
   snprintf(jf_audio_prefer, sizeof jf_audio_prefer, "%s%s%s", settings.aprefer1, *settings.aprefer2 ? "," : "", settings.aprefer2);
   net_stalls = net_poor = net_was_buffering = 0; net_drops0 = wifi_drops(); net_t0 = SDL_GetTicks();
   net_log(NULL, "play %s from %.0f s, quality %d", playing_jf.id, from_start ? 0 : playing_jf.pos, settings.quality);
-  if (!strcmp(playing_jf.type, "Episode") && playing_jf.index)
-    snprintf(playing_title, sizeof playing_title, "S%d · E%d · %s", playing_jf.season, playing_jf.index, playing_jf.name);
-  else snprintf(playing_title, sizeof playing_title, "%s", playing_jf.name);
+  jf_title(&playing_jf);
   toast_until = 0; opening = 1;   // the busy card says it's starting (busy_now)
   start_job(J_PLAY);
 }
@@ -682,7 +708,7 @@ static void play(int i, int from_start) {
     play_jf(&jitems[i], from_start);
     return;
   }
-  jf_playing = 0;
+  jf_playing = dl_playing = 0;
   item_path(i, playing, sizeof playing);
   title_of(items[i].name, playing_title, sizeof playing_title);
   double pos = 0;
@@ -706,9 +732,10 @@ static void stop(int ended) {
   on_bar = 0; lost_tries = 0; retry_at = 0;
   preview_source("", NULL);
   wifi_power_save(1);
-  if (jf_playing) {
+  if (jf_playing || dl_playing) {
     double pos = ended ? playing_jf.runtime : player_pos();
-    jf_report(2, playing_jf.id, pos, 0);
+    if (dl_playing) { if (ended) { store_set_resume(playing, -1, 0); store_save(); } else save_position(); }
+    if (!dl_playing || wifi_state() != WIFI_OFF) jf_report(2, playing_jf.id, pos, 0);
     player_close();   // also when ended: X at the credits comes here with the film still open (does nothing if it isn't)
     for (int i = 0; i < nall && jf_mode; i++)   // the whole level too (the grid's view is made from it)
       if (!strcmp(jall[i].id, playing_jf.id)) {
@@ -723,7 +750,7 @@ static void stop(int ended) {
         set_cursor(ended && i + 1 < nitems ? i + 1 : i);
         if (!ended && jitems[i].pos > 0) show_toast("Saved where you stopped");
       }
-    jf_playing = 0;
+    jf_playing = dl_playing = 0;
     screen = SCR_BROWSE;
     want_media();
     if (ended && settings.autonext && !strcmp(playing_jf.type, "Episode") && *playing_jf.series_id) start_job(J_NEXT);
@@ -861,7 +888,15 @@ static void draw_detail(void) {
   }
   if (it->virt) {
     dot_text(dot, DOT_LABEL_T, jf_logged_in() ? "Server · logged in" : "Server · not connected", 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
-    if (jf_logged_in()) dot_text(dot, DOT_BODY_S, jf_user_name(), 70, 462 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
+    if (jf_logged_in()) {
+      dot_text(dot, DOT_BODY_S, jf_user_name(), 70, 462 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
+      int pct, left = dl_left(&pct);
+      if (left) {
+        snprintf(buf, sizeof buf, left == 1 ? "1 download left" : "%d downloads left", left);
+        dot_text(dot, DOT_BODY_S, buf, 70, 502 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
+        if (pct >= 0) dot_progress(dot, 70, 578 - DY, 360, pct / 100.f, 0);
+      }
+    }
     else dot_text(dot, DOT_BODY_S, "Press A to connect with Quick Connect.", 70, 462 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
     return;
   }
@@ -907,6 +942,17 @@ static void len_label(double secs, char *out, size_t n) {   // "1h 52m", "44 min
   if (m >= 60) snprintf(out, n, "%dh %02dm", m / 60, m % 60); else if (m) snprintf(out, n, "%d min", m); else out[0] = 0;
 }
 
+// How a Jellyfin item's download is doing, for lists and covers: "ON CARD", "▼ 43%", "▼ QUEUED", or "" (not one).
+static int dl_mark(const char *id, char *out, size_t n) {
+  DlItem d; int s = dl_get(id, &d);
+  if (n) out[0] = 0;
+  if (s == DL_DONE) snprintf(out, n, "ON CARD");
+  else if (s == DL_RUN) snprintf(out, n, "▼ %d%%", d.size > 0 ? (int)(d.done * 100 / d.size) : 0);
+  else if (s == DL_WAIT) snprintf(out, n, "▼ QUEUED");
+  else if (s == DL_FAILED) snprintf(out, n, "▼ FAILED");
+  return s;
+}
+
 // One cover of the grid at x, y (focus: with its ring).
 static void grid_cell(void *ud, int i, int x, int y, int focus) {
   (void)ud;
@@ -925,6 +971,12 @@ static void grid_cell(void *ud, int i, int x, int y, int focus) {
     }
   }
   dot_poster(dot, *url ? poster_tex(url) : NULL, x, y, GPW, GPH, focus, prog, seen, fresh);
+  char mark[24];
+  if (jf_mode && dl_mark(jitems[i].id, mark, sizeof mark)) {   // its download, at the top left
+    int tw = dot_text_w(dot, DOT_PILL_MONO, mark), lh = dot_line_h(dot, DOT_PILL_MONO);
+    dot_rect(dot, x + 10, y + 10, tw + 24, lh + 8, (lh + 8) / 2, DOT_CARD, 225);
+    dot_text(dot, DOT_PILL_MONO, mark, x + 22, y + 14, DOT_TEXT, DOT_LEFT, 0);
+  }
 }
 
 static int amb_on;   // the grid has its picture background (light header, night dock)
@@ -964,9 +1016,12 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
   DotHint h[4]; int n = 0;
   if (folder) h[n++] = (DotHint){ "A", "Open" };
   else h[n++] = (DotHint){ "A", resumable ? "Resume" : "Play" };
+  char fp[1400]; if (!jf_mode) item_path(cursor, fp, sizeof fp);
+  if (jf_mode && !folder) h[n++] = (DotHint){ "R2", "Download" };
+  else if (!jf_mode && dl_get_path(fp, NULL)) h[n++] = (DotHint){ "R2", "Delete" };
   h[n++] = (DotHint){ "SELECT", "Sort" };
   h[n++] = (DotHint){ "B", jf_mode || depth ? "Back" : "Quit" };
-  h[n++] = (DotHint){ "Y", "Options" };
+  if (n < 4) h[n++] = (DotHint){ "Y", "Options" };
   dot_set_night(dot, amb_on);   // over the picture: the dark glass dock with light text
   dot_dock(dot, h, n);
   dot_set_night(dot, 0);
@@ -1078,7 +1133,8 @@ static void browse_row(void *ud, int i, int y, int sel) {
   if (jf_mode) {
     JfItem *it = &jitems[i];
     snprintf(title, sizeof title, "%s", items[i].name);
-    if (it->played) snprintf(meta, sizeof meta, "SEEN");
+    if (dl_mark(it->id, meta, sizeof meta)) ;
+    else if (it->played) snprintf(meta, sizeof meta, "SEEN");
     else if (it->pos > 0 && it->runtime > 0) snprintf(meta, sizeof meta, "%d%%", (int)(100 * it->pos / it->runtime));
     else if (it->folder && it->unplayed) snprintf(meta, sizeof meta, "%d NEW", it->unplayed);
     else if (!it->folder && it->runtime > 0) fmt_time(it->runtime, meta, sizeof meta);
@@ -1092,6 +1148,7 @@ static void browse_row(void *ud, int i, int y, int sel) {
   }
   int off = items[i].virt && jf_offline();
   if (off) snprintf(meta, sizeof meta, "NO WI-FI");
+  else if (items[i].virt) { int pct, left = dl_left(&pct); if (pct >= 0) snprintf(meta, sizeof meta, "▼ %d%%", pct); else if (left) snprintf(meta, sizeof meta, "▼ %d", left); }
   int icon = items[i].virt ? DOT_I_TV : jf_mode && !strcmp(jitems[i].type, "Special") ? DOT_I_PLAY : items[i].dir ? DOT_I_FOLDER : DOT_I_FILM;
   if (icon == DOT_I_FILM && !mixed) icon = DOT_I_NONE;   // only videos here: the icon says nothing, the title gets the room
   dot_row(dot, 476, y, 484 + DW, icon, items[i].dir && !jf_mode ? items[i].name : title, NULL, meta,
@@ -1153,10 +1210,11 @@ static void draw_browse(void) {
       if (it->folder) h[n++] = (DotHint){ "A", "Open" };
       else if (it->pos > 0 && !it->played) { h[n++] = (DotHint){ "A", "Resume" }; h[n++] = (DotHint){ "X", "From start" }; }
       else h[n++] = (DotHint){ "A", "Play" };
+      if (!it->folder) h[n++] = (DotHint){ "R2", "Download" };
     }
     if (jf_grid && !jf_loading && !nitems) h[n++] = (DotHint){ "SELECT", "Sort" };
     h[n++] = (DotHint){ "B", "Back" };
-    h[n++] = (DotHint){ "Y", "Options" };
+    if (n < 4) h[n++] = (DotHint){ "Y", "Options" };
     dot_dock(dot, h, n);
     return;
   }
@@ -1170,10 +1228,11 @@ static void draw_browse(void) {
     char path[1400]; item_path(cursor, path, sizeof path);
     if (store_resume(path, NULL, NULL) == RES_PARTIAL) { h[n++] = (DotHint){ "A", "Resume" }; h[n++] = (DotHint){ "X", "From start" }; }
     else h[n++] = (DotHint){ "A", "Play" };
+    if (dl_get_path(path, NULL)) h[n++] = (DotHint){ "R2", "Delete" };
   }
   if (local_grid && !nitems) h[n++] = (DotHint){ "SELECT", "Sort" };
   h[n++] = (DotHint){ "B", depth ? "Back" : "Quit" };
-  h[n++] = (DotHint){ "Y", "Options" };
+  if (n < 4) h[n++] = (DotHint){ "Y", "Options" };
   dot_dock(dot, h, n);
 }
 
@@ -1613,8 +1672,8 @@ static void draw_connect(void) {   // Quick Connect: the code in dots, approved 
 }
 
 // The buttons, shown on the first start and from Options (X).
-static const DotHint HELP_BROWSE[] = { { "A", "Open, play, resume" }, { "X", "Play from the start" }, { "B", "Back" },
-  { "L1 R1", "A page up or down" }, { "SELECT", "Sort the covers" }, { "Y", "Options" }, { "MENU", "Quit" } };
+static const DotHint HELP_BROWSE[] = { { "A", "Open, play" }, { "X", "Play from start" }, { "B", "Back" }, { "L1 R1", "Page up, down" },
+  { "R2", "Download" }, { "SELECT", "Sort covers" }, { "Y", "Options" }, { "MENU", "Quit" } };
 static const DotHint HELP_PLAY[] = { { "A", "Pause" }, { "<>", "10 s back, on" }, { "UP", "Audio, subtitles" }, { "DOWN", "Scrub, A jumps" },
   { "L1 R1", "Picture filter" }, { "L2 R2", "Aspect" }, { "SELECT", "Subtitles on, off" }, { "START", "Night dim" }, { "B", "Stop, keep place" } };   // two columns: short
 
@@ -1655,6 +1714,108 @@ static void draw_next(void) {   // Up next: the episode's picture and names, and
   dot_set_alpha(dot, 1);
   DotHint h[] = { { "A", "Play now" }, { "B", "Not now" } };
   dot_dock(dot, h, 2);
+}
+
+// The download card (R2). A film that isn't a download: its size and the room on the card, A gets it. One that is: how
+// far it has come, X stops it or deletes it.
+static void size_label(double b, char *out, size_t n) { if (b >= 1e9) snprintf(out, n, "%.1f GB", b / 1e9); else snprintf(out, n, "%.0f MB", b / 1e6); }
+static int dlc_can(char *why, size_t n) {   // 1: A downloads it
+  if (dlc_how != JF_FILE_OK) return 0;
+  return dl_fits(dlc_file.size, why, n);
+}
+static void draw_download(void) {
+  dot_set_ground(dot, settings.ground ? DOT_GROUND_TOPCENTRE : DOT_GROUND_TOPLEFT);
+  dot_ground(dot);
+  dot_title(dot, "DOWNLOAD");
+  static Uint32 came, seen; Uint32 t = SDL_GetTicks();
+  if (!seen || t - seen > 250) came = t;
+  seen = t;
+  int r = dot_rise(dot, (t - came) / (float)DOT_IN_MS, 0);
+  DlItem d; int st = dl_get(dlc_item.id, &d);
+  char big[32] = "", head[64] = "", line[160] = "", buf[64], sz[24]; float prog = -1;
+  if (st == DL_NONE) {
+    if (!dlc_how) snprintf(head, sizeof head, "Asking Jellyfin…");
+    else if (dlc_how == JF_FILE_OK) {
+      snprintf(head, sizeof head, "Size"); size_label(dlc_file.size, big, sizeof big);
+      if (dlc_can(line, sizeof line)) {
+        size_label(dl_free(), sz, sizeof sz); snprintf(line, sizeof line, "%s free on the card", sz);
+        int m = dl_speed() > 0 ? (int)(dlc_file.size / dl_speed() / 60 + .5) : 0;
+        if (m) { size_t l = strlen(line); len_label(m * 60, buf, sizeof buf); snprintf(line + l, sizeof line - l, " · takes about %s", buf); }
+      }
+    } else {
+      snprintf(head, sizeof head, "Can't be downloaded");
+      snprintf(line, sizeof line, "%s", dlc_how == JF_FILE_CONVERT ? "The server has to convert it first: not possible yet." :
+               dlc_how == JF_FILE_GONE ? "The server doesn't have the file." : dlc_how == JF_FILE_LOGIN ? "Logged out of Jellyfin." : "Jellyfin didn't answer. Try again in a moment.");
+    }
+  } else if (st == DL_DONE) { snprintf(head, sizeof head, "On the card"); size_label(d.size, big, sizeof big); snprintf(line, sizeof line, "In Videos/Downloads. It plays without Wi-Fi."); }
+  else {
+    prog = d.size > 0 ? (float)((double)d.done / d.size) : 0;
+    snprintf(big, sizeof big, "%d %%", (int)(prog * 100));
+    size_label(d.done, buf, sizeof buf); size_label(d.size, sz, sizeof sz);
+    snprintf(head, sizeof head, st == DL_RUN ? "Downloading" : st == DL_FAILED ? "Stopped" : "Waiting");
+    if (st == DL_FAILED) snprintf(line, sizeof line, "%s", d.why);
+    else if (st == DL_RUN && dl_speed() > 0) {
+      int m = (int)((d.size - d.done) / dl_speed() / 60 + .5); char left[24]; len_label((m ? m : 1) * 60, left, sizeof left);
+      snprintf(line, sizeof line, "%s of %s · %s left", buf, sz, left);
+    } else snprintf(line, sizeof line, st == DL_WAIT && wifi_state() == WIFI_OFF ? "%s of %s · no Wi-Fi" : "%s of %s", buf, sz);
+  }
+  dot_card(dot, 40, 96 + r, CW, 528 - DY);
+  draw_thumb_area(70, 126 + r, dlc_pic, 0);
+  int tx = 70 + CARD_PIC_W + 32, tw = RIGHT - 30 - tx;
+  if (*dlc_item.type) { jf_label(&dlc_item, buf, sizeof buf); dot_text(dot, DOT_LABEL_T, buf, tx, 132 + r, DOT_LABEL, DOT_LEFT, tw); }
+  title_scroll(DOT_TITLE, dlc_item.name, tx, 172 + r, DOT_TEXT, tw);
+  if (*dlc_item.series) dot_text(dot, DOT_BODY_S, dlc_item.series, tx, 226 + r, DOT_LABEL, DOT_LEFT, tw);
+  dot_adot(dot, 70, 384 - DY + r, dot_accent(dot));
+  dot_text(dot, DOT_LABEL_T, head, 102, 378 - DY + r, DOT_TEXT, DOT_LEFT, 0);
+  if (*big) dot_text(dot, DOT_DISPLAY_L, big, 68, 420 - DY + r, DOT_TEXT, DOT_LEFT, CW - 60);
+  dot_text(dot, DOT_BODY_S, line, 70, (*big ? 520 : 426) - DY + r, DOT_LABEL, DOT_LEFT, CW - 60);
+  if (prog >= 0) dot_progress(dot, 70, 574 - DY + r, CW - 60, prog, 0);
+  dot_set_alpha(dot, 1);
+  DotHint h[3]; int n = 0;
+  if (st == DL_NONE && dlc_can(line, sizeof line)) h[n++] = (DotHint){ "A", "Download" };
+  if (st == DL_FAILED) h[n++] = (DotHint){ "A", "Try again" };
+  h[n++] = (DotHint){ "B", "Back" };
+  if (st) h[n++] = (DotHint){ "X", st == DL_DONE ? "Delete from card" : st == DL_FAILED ? "Remove" : "Stop and delete" };
+  dot_dock(dot, h, n);
+}
+static void open_download(void) {   // R2 in the browser
+  DlItem d;
+  if (!nitems || (jf_mode && jf_loading)) return;
+  if (jf_mode) {
+    if (!strcmp(jitems[cursor].type, "Special") || !strncmp(jitems[cursor].type, "CollectionFolder", 16)) return;
+    if (jitems[cursor].folder) { show_toast("Open it, and download one at a time"); return; }
+    if (job_th) return;
+    dlc_item = jitems[cursor]; dlc_how = 0;
+    jf_image_url(&dlc_item, THUMB_W, THUMB_H, dlc_pic, sizeof dlc_pic);
+    if (dl_get(dlc_item.id, NULL) == DL_NONE) { snprintf(dlc_ask, sizeof dlc_ask, "%s", dlc_item.id); start_job(J_FILE); }
+  } else {   // a downloaded file in Videos/Downloads
+    char p[1400]; item_path(cursor, p, sizeof p);
+    if (items[cursor].dir || !dl_get_path(p, &d)) return;
+    memset(&dlc_item, 0, sizeof dlc_item);
+    snprintf(dlc_item.id, sizeof dlc_item.id, "%s", d.id); snprintf(dlc_item.name, sizeof dlc_item.name, "%.159s", d.title);
+    snprintf(dlc_pic, sizeof dlc_pic, "%s", p);
+  }
+  screen = SCR_DOWNLOAD;
+  media_want_posters(NULL, 0); media_want(dlc_pic, NULL, 0);
+}
+static void download_button(int b) {
+  int st = dl_get(dlc_item.id, NULL); char why[96];
+  if (b == BTN_A && st == DL_NONE && dlc_can(why, sizeof why)) {
+    if (!dl_add(&dlc_item, &dlc_file)) { show_toast("Still deleting it: try again in a moment"); return; }
+    show_toast(dl_left(NULL) > 1 ? "Added to the downloads" : "Downloading");
+  } else if (b == BTN_A && st == DL_FAILED) dl_retry(dlc_item.id);
+  else if (b == BTN_X && st) { dl_remove(dlc_item.id); show_toast(st == DL_DONE ? "Deleted from the card" : st == DL_FAILED ? "Removed" : "Stopped and deleted"); }
+  else if (b != BTN_B && b != BTN_R2) return;
+  screen = SCR_BROWSE; want_media();
+}
+// A download came or went while its folder is on screen: listed again, the cursor on the same film.
+static void downloads_changed(void) {
+  char keep[256] = ""; int c = cursor;
+  if (nitems) snprintf(keep, sizeof keep, "%s", items[cursor].name);
+  struct stat st;
+  while (depth > 1 && stat(cwd, &st)) { leave_dir(); keep[0] = 0; c = cursor; }   // the folder went with its last film
+  list_dir(); set_cursor(c);
+  for (int i = 0; i < nitems; i++) if (!strcmp(items[i].name, keep)) { set_cursor(i); break; }
 }
 
 // One column of keys on the Brick; two side by side where one doesn't fit the height (the Smart Pro).
@@ -1736,6 +1897,7 @@ static void draw(void) {
   else if (screen == SCR_OPTIONS) draw_options();
   else if (screen == SCR_HELP) draw_help();
   else if (screen == SCR_NEXT) draw_next();
+  else if (screen == SCR_DOWNLOAD) draw_download();
   else {
     draw_video();
     int controls = (player_paused() || on_bar || now < overlay_until) && !picker_on;   // the picker: alone in the middle
@@ -1829,9 +1991,9 @@ static void change_option(int dir) {
 // before), since a player still streaming asks for the next piece and the server starts a new converter for it.
 static double jf_pos_at_quit = -1;   // MENU: where the film was when it closed
 static void quit_jellyfin(double pos) {
-  if (!jf_playing) return;
+  if (!jf_playing && !dl_playing) return;
   if (wifi_state() != WIFI_OFF) jf_report_now(2, playing_jf.id, pos);
-  jf_playing = 0;
+  jf_playing = dl_playing = 0;
   wifi_power_save(1);
 }
 
@@ -1844,7 +2006,7 @@ static void on_button(int b) {
     return;
   }
   if (b == BTN_MENU) {
-    if (jf_playing) jf_pos_at_quit = player_pos();
+    if (jf_playing || dl_playing) jf_pos_at_quit = player_pos();
     if (player_active()) { save_position(); player_close(); }   // Jellyfin's stop report: at the end of main
     running = 0; return;
   }
@@ -1880,6 +2042,7 @@ static void on_button(int b) {
     if ((b == BTN_A || b == BTN_B) && !next_leave) { next_leave = SDL_GetTicks(); next_go = b == BTN_A; }
     return;
   }
+  if (screen == SCR_DOWNLOAD) { download_button(b); return; }
   if (screen == SCR_HELP) {
     if (b == BTN_L1 || b == BTN_R1 || b == BTN_LEFT || b == BTN_RIGHT) { help_tab = !help_tab; return; }
     if (b == BTN_A || b == BTN_B || b == BTN_X || b == BTN_Y) {
@@ -1968,6 +2131,7 @@ static void on_button(int b) {
     }
     return;
   }
+  if (b == BTN_R2) { open_download(); return; }
   if (b == BTN_SELECT && grid_mode() && !(jf_mode && jf_loading)) { if (jf_mode) jf_sort_next(); else local_sort_next(); return; }
   if (in_grid()) {   // the grid: d-pad in 2D, L1/R1 a page of 10
     switch (b) {
@@ -2210,7 +2374,7 @@ static int tapped(Uint32 down_at) {
 // Nothing on screen moves by itself: a menu or a paused film, a second after the last button.
 static int at_rest(int held) {
   Uint32 now = SDL_GetTicks();
-  return (screen == SCR_BROWSE || screen == SCR_OPTIONS || screen == SCR_HELP || (screen == SCR_PLAY && player_paused())) &&
+  return (screen == SCR_BROWSE || screen == SCR_DOWNLOAD || screen == SCR_OPTIONS || screen == SCR_HELP || (screen == SCR_PLAY && player_paused())) &&
          held < 0 && now - awake_at > 1000 && now >= toast_until && !notice_at && !level_at && !busy_shown && !picker_shown && !job_th && !jf_loading;
 }
 // SDL_WaitEventTimeout looks every millisecond on these screens (fbdev); in the menus every 8 will do.
@@ -2294,6 +2458,7 @@ int main(int argc, char **argv) {
   snprintf(p, sizeof p, "%s/cache", user);
   media_start(p);
   preview_start();
+  if (!shots_dir) dl_start(user, home);
 
   shots_mode = shots_dir != NULL;
   dot_set_still(dot, shots_mode);   // screenshots: everything drawn where it ends up (Dot, Motion)
@@ -2363,6 +2528,9 @@ int main(int argc, char **argv) {
         retry_at = 0; playing_jf.pos = player_pos(); jf_play_from_start = 0; start_job(J_PLAY);
       }
       if (term_asked) running = 0;
+      dl_hold(jf_playing);   // a stream gets all of the Wi-Fi
+      static unsigned dl_seen;
+      if (dl_changes() != dl_seen && screen == SCR_BROWSE) { dl_seen = dl_changes(); if (!jf_mode) downloads_changed(); }
       if (net_reset) {
         net_reset = 0; net_stalls = net_poor = 0; net_drops0 = wifi_drops();
         net_log(NULL, "-- next test: warnings reset");
@@ -2404,6 +2572,7 @@ int main(int argc, char **argv) {
   double quit_pos = jf_pos_at_quit >= 0 ? jf_pos_at_quit : player_pos();
   if (player_active()) { save_position(); player_close(); }
   store_save();
+  dl_stop();
   preview_stop();
   media_stop();
   if (thumb_tex) SDL_DestroyTexture(thumb_tex);
