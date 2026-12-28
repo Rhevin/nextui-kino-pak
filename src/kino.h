@@ -131,3 +131,5 @@ void player_sub_above(int pct);            // subtitles no lower than pct of the
 Uint32 player_accent(void);                // dominant colour of recent frames
 void player_report(const char *file, double secs, long frames, double cpu);   // --bench line
 
+// volkeys.c: when a volume button was last pressed or let go (SDL_GetTicks, 0: never); down: whether one is down now
+Uint32 volume_buttons(int *down);
