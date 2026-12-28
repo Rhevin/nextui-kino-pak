@@ -79,6 +79,15 @@ extern const char *SORT_NAMES[NSORT];
 extern Settings settings;
 void settings_save(void);
 
+// --- preview.c: pictures of the film for scrubbing, made on their own thread ---------------------------------------
+void preview_start(void);
+void preview_stop(void);
+void preview_source(const char *src, const char *jf_item_id);   // the film playing ("" none); a Jellyfin item: trickplay
+void preview_want(double t);                                     // the knob moved here
+// The newest picture into *tex (made or remade as needed): 1 when there is one; t the time it shows, fresh 1 when
+// it's for where the knob is now (0: an older one while the next is made).
+int preview_texture(SDL_Renderer *r, SDL_Texture **tex, int *w, int *h, double *t, int *fresh);
+
 // --- wifi.c: the Wi-Fi signal, read in the background --------------------------------------------------------------
 enum { WIFI_UNKNOWN, WIFI_OFF, WIFI_WEAK, WIFI_OK };
 void wifi_start(void);
