@@ -86,13 +86,13 @@ if [ ! -f $P/.ffmpeg-9.1-$CEDAR ]; then
 fi
 
 YUV=$(cksum < /w/build/mpv-sw-yuv.py | cut -d' ' -f1)   # a changed patch builds mpv again
-if [ ! -f $P/.mpv-0.42.0-$YUV ]; then
+if [ ! -f $P/.mpv-0.42.0-alsa-$YUV ]; then
   unpack mpv-0.42.0 mpv-0.42.0.tar.gz && cd $S/mpv-0.42.0
   python3 -I /w/build/mpv-sw-yuv.py video/out/libmpv_sw.c || exit 1
-  # libmpv only; video comes out through the software render API, sound through SDL2 (which the Brick has).
+  # libmpv only; video comes out through the software render API, sound through SDL2, on the H700 through ALSA.
   meson setup build --cross-file "$CROSS" --prefix=$P --libdir=lib --default-library=static --auto-features=disabled \
     -Dlibmpv=true -Dcplayer=false -Dbuild-date=false -Dmanpage-build=disabled -Dhtml-build=disabled \
-    -Dpdf-build=disabled -Dsdl2-audio=enabled -Dzlib=enabled -Diconv=disabled -Dgl=disabled -Dvulkan=disabled -Dlua=disabled -Djavascript=disabled
-  ninja -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.mpv-0.42.0-$YUV || exit 1
+    -Dpdf-build=disabled -Dsdl2-audio=enabled -Dalsa=enabled -Dzlib=enabled -Diconv=disabled -Dgl=disabled -Dvulkan=disabled -Dlua=disabled -Djavascript=disabled
+  ninja -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.mpv-0.42.0-alsa-$YUV || exit 1
 fi
 echo deps ok
