@@ -75,13 +75,18 @@ void jf_logout(void) { token[0] = user_id[0] = 0; save(); }
 
 // --- HTTP ---------------------------------------------------------------------------------------------------------
 // Returns the body (malloc'd, NUL-terminated) or NULL; *err gets FFmpeg's error (e.g. AVERROR_HTTP_UNAUTHORIZED).
+void jf_auth_headers(char *out, size_t n) {
+  const char *plat = getenv("PLATFORM");
+  const char *dev = plat && !strcmp(plat, "h700") ? "Anbernic H700" : W == 1280 ? "TrimUI Smart Pro" : "TrimUI Brick";
+  snprintf(out, n, "Authorization: MediaBrowser Client=\"Kino\", Device=\"%s\", DeviceId=\"%s\", "
+           "Version=\"%s\"%s%s%s\r\n", dev, device_id, KINO_VERSION, token[0] ? ", Token=\"" : "", token, token[0] ? "\"" : "");
+}
+
 static char *http(const char *method, const char *path, const char *body, int *err) {
   char url[1400], hdr[600], *hex = NULL;
   snprintf(url, sizeof url, "%s%s", server, path);
-  const char *plat = getenv("PLATFORM");
-  const char *dev = plat && !strcmp(plat, "h700") ? "Anbernic H700" : W == 1280 ? "TrimUI Smart Pro" : "TrimUI Brick";
-  snprintf(hdr, sizeof hdr, "Authorization: MediaBrowser Client=\"Kino\", Device=\"%s\", DeviceId=\"%s\", "
-           "Version=\"%s\"%s%s%s\r\nAccept: application/json\r\n", dev, device_id, KINO_VERSION, token[0] ? ", Token=\"" : "", token, token[0] ? "\"" : "");
+  jf_auth_headers(hdr, sizeof hdr - 30);
+  strcat(hdr, "Accept: application/json\r\n");
   AVDictionary *o = NULL;
   av_dict_set(&o, "headers", hdr, 0);
   av_dict_set(&o, "timeout", "8000000", 0);   // µs
@@ -277,6 +282,38 @@ void jf_segments_load(const char *item_id) {
   }
   cJSON_Delete(j);
 }
+// Trickplay (Jellyfin 10.9+): pictures through the film the server made, in sheets of TileWidth x TileHeight.
+static struct { char item[40], source[40]; int w, h, cols, rows, count, interval; } tp;
+void jf_trickplay_load(const char *item_id) {
+  tp.count = 0;
+  char p[300]; snprintf(p, sizeof p, "/Users/%s/Items?Ids=%s&Fields=Trickplay", user_id, item_id);
+  cJSON *j = http_json("GET", p, NULL, NULL);
+  cJSON *it = j ? cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(j, "Items"), 0) : NULL;
+  cJSON *t = it ? cJSON_GetObjectItemCaseSensitive(it, "Trickplay") : NULL;
+  cJSON *src = t && cJSON_IsObject(t) ? t->child : NULL, *res, *pick = NULL;   // the first media source
+  if (src) cJSON_ArrayForEach(res, src) {   // the smallest width from 240 up (else the biggest)
+    int w = (int)jnum(res, "Width"), pw = pick ? (int)jnum(pick, "Width") : 0;
+    if (!pick || (w >= 240 && (pw < 240 || w < pw)) || (pw < 240 && w > pw)) pick = res;
+  }
+  if (pick && jnum(pick, "Interval") > 0 && jnum(pick, "TileWidth") > 0 && jnum(pick, "TileHeight") > 0) {
+    snprintf(tp.item, sizeof tp.item, "%s", item_id); snprintf(tp.source, sizeof tp.source, "%s", src->string);
+    tp.w = (int)jnum(pick, "Width"); tp.h = (int)jnum(pick, "Height");
+    tp.cols = (int)jnum(pick, "TileWidth"); tp.rows = (int)jnum(pick, "TileHeight");
+    tp.interval = (int)jnum(pick, "Interval"); tp.count = (int)jnum(pick, "ThumbnailCount");
+  }
+  cJSON_Delete(j);
+}
+int jf_trickplay(const char *item_id, double t, char *url, size_t n, int *x, int *y, int *w, int *h, double *at) {
+  if (tp.count <= 0 || strcmp(item_id, tp.item)) return 0;
+  int i = (int)(t * 1000 / tp.interval), per = tp.cols * tp.rows;
+  if (i < 0) i = 0;
+  if (i >= tp.count) i = tp.count - 1;
+  snprintf(url, n, "%s/Videos/%s/Trickplay/%d/%d.jpg?MediaSourceId=%s", server, item_id, tp.w, i / per, tp.source);
+  *x = i % per % tp.cols * tp.w; *y = i % per / tp.cols * tp.h; *w = tp.w; *h = tp.h;
+  *at = i * tp.interval / 1000.0;
+  return 1;
+}
+
 int jf_segment(int i, const char **type, double *start, double *end) {
   if (i < 0 || i >= nsegs) return 0;
   *type = segs[i].type; *start = segs[i].start; *end = segs[i].end;

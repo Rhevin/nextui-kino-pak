@@ -50,7 +50,7 @@ static ScMemOpsS *(*MemAdapterGetOpsS)(void);
 static ScMemOpsS *mem;
 static atomic_int busy;   // the video engine is one: one decoder at a time
 
-typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, in_seen; } HwDec;   // in_seen: in, at the last picture
+typedef struct { void *dec; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, in_seen, waited; } HwDec;   // since the last picture: in_seen: in, then; waited: ms
 
 // libVE is Android code: its stack check reads a word 0x28 bytes into each thread's memory and aborts when that changes
 // during a call. Here that is the first library's thread-local data, whatever that is (libasound moved it, and it did).
@@ -169,11 +169,11 @@ static int copy_picture(VideoPicture *p, AVFrame *f) {
 
 // 1: a picture in f; 0: none yet; <0: the engine failed.
 static int hw_receive(HwDec *d, AVFrame *f) {
-  if (d->in - d->in_seen > 120) d->failed = 1;   // nothing out for many packets: not a stream it can do, or no longer
+  if (d->waited > 1000) d->failed = 1;   // plenty to work on, and nothing out: not a stream it can do, or no longer
   if (d->failed) return AVERROR_EXTERNAL;
   for (int tries = 0; tries < 4; tries++) {
     VideoPicture *p = RequestPicture(d->dec, 0);
-    if (p) { d->in_seen = d->in; int r = copy_picture(p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
+    if (p) { d->in_seen = d->in; d->waited = 0; int r = copy_picture(p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
     int r = DecodeVideoStream(d->dec, 0, 0, 0, 0);
     if (r < 0 || r == R_RESCHANGE) { d->failed = 1; return AVERROR_EXTERNAL; }
     if (r == R_NOBS) return 0;
@@ -260,6 +260,8 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
       return 0;
     }
     if (r < 0 || spins > 2000) { av_frame_unref(frame); if ((r = start_sw(avctx)) < 0) return r; return sw_receive(avctx, frame); }
+    // It works on its own time, and small packets go in faster than pictures come out: with this many in, give it time.
+    if (c->hw->in - c->hw->in_seen > 120) { usleep(2000); c->hw->waited += 2; continue; }
     if (c->eof) return AVERROR_EOF;   // the engine has no drain: the last few pictures may be lost
     if (!c->pkt->size) {
       r = ff_decode_get_packet(avctx, c->pkt);

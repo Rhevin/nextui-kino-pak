@@ -54,6 +54,11 @@ int jf_next_episode(const JfItem *cur, JfItem *next);
 // with jf_segments_load (on the worker, after jf_playback); jf_segment gives them out from i = 0 until it returns 0.
 void jf_segments_load(const char *item_id);
 int jf_segment(int i, const char **type, double *start, double *end);
+// Trickplay pictures the server made for an item (none on most servers until turned on): load on the worker after
+// jf_playback; jf_trickplay gives the sheet's URL for time t, the picture's place in it, and the time it shows.
+void jf_trickplay_load(const char *item_id);
+int jf_trickplay(const char *item_id, double t, char *url, size_t n, int *x, int *y, int *w, int *h, double *at);
+void jf_auth_headers(char *out, size_t n);   // "Authorization: ...\r\n" for requests made elsewhere (FFmpeg)
 void jf_image_url(const JfItem *it, int w, int h, char *out, size_t n);   // 16:9 picture for the detail card
 // Playback reports: what 0 = started, 1 = progress, 2 = stopped. Runs on its own thread, returns at once.
 void jf_report(int what, const char *item_id, double pos, int paused);
