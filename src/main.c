@@ -65,7 +65,6 @@ static char notice_label[32], notice_value[64];
 static int notice_icon, notice_at_n, notice_n;
 static Uint32 notice_at;
 static Uint32 level_at; static int level, level_light;   // the volume (0-20) or brightness (0-10) bar: since when (0: not shown)
-static Uint32 light_at;   // when NextUI's brightness last changed
 static int opening;        // a film asked for and not playing yet: the busy card says STARTING
 static int sound_change;   // the sound track is being changed (asking the server for the stream again)
 static int lost_tries; static Uint32 retry_at;   // a Jellyfin stream that broke off: opened again from where it was
@@ -2163,17 +2162,14 @@ static void volume_watch(void) {
   static int was = -1, light_was = -1;
   int light, v = nextui_volume(&light);
   if (v >= 0 && was >= 0 && v != was) { level = v; level_light = 0; level_at = SDL_GetTicks(); }
-  if (light_was >= 0 && light != light_was) {
-    light_at = SDL_GetTicks();
-    if (light >= 0 && light <= 10) { level = light; level_light = 1; level_at = light_at; }
-  }
+  if (light_was >= 0 && light != light_was && light >= 0 && light <= 10) { level = light; level_light = 1; level_at = SDL_GetTicks(); }
   was = v; light_was = light;
 }
-// MENU held is NextUI's brightness key (with the volume buttons): only a short press that changed nothing quits.
-static int menu_tapped(Uint32 down_at) {
-  volume_watch();
-  Uint32 now = SDL_GetTicks();
-  return now - down_at < 500 && (!light_at || now - light_at > 1000);
+// MENU and SELECT held are NextUI's keys for brightness and colour temperature (with the volume buttons): in Kino they
+// act when let go, after a short press without a volume button.
+static int tapped(Uint32 down_at) {
+  int down; Uint32 volume_at = volume_buttons(&down);
+  return SDL_GetTicks() - down_at < 500 && !down && (!volume_at || volume_at < down_at);
 }
 
 // The lid was shut: the film stops, the screen goes dark, and after NextUI's timeout the device suspends. Comes back
@@ -2312,9 +2308,10 @@ int main(int argc, char **argv) {
     { void *w[2]; backtrace(w, 2); }   // loads libgcc now: not safe inside the signal handler
     signal(SIGUSR2, on_usr2); main_thread = pthread_self();
     SDL_Thread *wd = SDL_CreateThread(watchdog, "watchdog", NULL); if (wd) SDL_DetachThread(wd);
-    int held = -1; Uint32 repeat_at = 0, menu_at = 0;
+    int held = -1; Uint32 repeat_at = 0, menu_at = 0, select_at = 0;
     while (running) {
       loop_tick = SDL_GetTicks();
+      volume_buttons(NULL);
       SDL_Event e;
       // menus: about 60 frames a second, so lists and cards move smoothly (Dot's motion); playing: the film paces it
       static Uint32 frame_at;   // when the last frame was drawn: wait only for what's left of this one
@@ -2325,9 +2322,10 @@ int main(int argc, char **argv) {
         else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
           int b = e.cbutton.button;
           awake_at = SDL_GetTicks();
-          if (b == BTN_MENU) menu_at = awake_at; else on_button(b);
+          if (b == BTN_MENU) menu_at = awake_at; else if (b == BTN_SELECT) select_at = awake_at; else on_button(b);
           if (b == BTN_UP || b == BTN_DOWN || b == BTN_LEFT || b == BTN_RIGHT) { held = b; repeat_at = SDL_GetTicks() + 400; }
-        } else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == BTN_MENU) { if (menu_tapped(menu_at)) on_button(BTN_MENU); }
+        } else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == BTN_MENU) { if (tapped(menu_at)) on_button(BTN_MENU); }
+        else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == BTN_SELECT) { if (tapped(select_at)) on_button(BTN_SELECT); }
         else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == held) { held = -1; awake_at = SDL_GetTicks(); }
         else if (e.type == SDL_CONTROLLERAXISMOTION && (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT ||
                                                         e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT)) {
