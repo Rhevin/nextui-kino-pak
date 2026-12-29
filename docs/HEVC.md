@@ -60,7 +60,6 @@ Kino goes on in software, from the last keyframe, for the rest of the file: when
 - The engine library is closed. Another firmware could behave differently.
 - After a failure up to 300 packets are kept to start from; with a keyframe further back, the picture waits for the next one (*from the code*).
 - The pictures the engine still held at a failure are lost (3 in the *simulator*).
-- Jellyfin is told 8-bit HEVC only (`src/jellyfin.c`), so a server converts 10-bit films this device could play.
 
 ## Tests
 

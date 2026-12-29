@@ -32,7 +32,7 @@ Libraries: films, series, and some 4K / HDR / 10-bit (those need the server to t
 ## Play
 - Direct play when the Brick can: H.264 / HEVC 8-bit up to 1080p (the video engine), common audio. mpv opens
   `/Videos/{id}/stream?static=true&api_key=...`.
-- Otherwise ask the server to transcode (10-bit, HDR, 4K, AV1): `/Items/{id}/PlaybackInfo` with a device profile
+- Otherwise ask the server to transcode (10-bit except HEVC on the H700, HDR, 4K, AV1): `/Items/{id}/PlaybackInfo` with a device profile
   (H.264 ≤1080p, AAC/AC3 stereo, max bitrate ~12 Mbit/s), play the HLS url it returns.
 - Report progress: `/Sessions/Playing` on start, `/Sessions/Playing/Progress` every 10 s and on pause/seek,
   `/Sessions/Playing/Stopped` on stop. Resume and seen come from the server.

@@ -328,7 +328,8 @@ static void jf_stream_url(const JfItem *it, char *out, size_t n) {
 
 // What the Brick plays as it is: the video engine does H.264 and 8-bit HEVC up to 1080p; mpv plays any sound
 // (mixed down to stereo). Everything else the server turns into H.264 + stereo AAC over HLS.
-static const char *DEVICE_PROFILE =
+// %d: HEVC's bits, 10 where the engine takes them.
+static const char DEVICE_PROFILE[] =
   "{\"MaxStreamingBitrate\":12000000,\"MaxStaticBitrate\":40000000,\"MusicStreamingTranscodingBitrate\":192000,"
   "\"DirectPlayProfiles\":[{\"Type\":\"Video\",\"Container\":\"mkv,mp4,m4v,mov,webm,avi,ts,m2ts\","
   "\"VideoCodec\":\"h264,hevc\",\"AudioCodec\":\"aac,mp3,ac3,eac3,dts,flac,opus,vorbis,truehd,pcm_s16le,mp2\"}],"
@@ -337,7 +338,7 @@ static const char *DEVICE_PROFILE =
   "\"BreakOnNonKeyFrames\":true,\"MinSegments\":1}],"
   "\"CodecProfiles\":["
   "{\"Type\":\"Video\",\"Codec\":\"hevc\",\"Conditions\":["
-  "{\"Condition\":\"LessThanEqual\",\"Property\":\"VideoBitDepth\",\"Value\":\"8\",\"IsRequired\":true},"
+  "{\"Condition\":\"LessThanEqual\",\"Property\":\"VideoBitDepth\",\"Value\":\"%d\",\"IsRequired\":true},"
   "{\"Condition\":\"LessThanEqual\",\"Property\":\"Width\",\"Value\":\"1920\",\"IsRequired\":true},"
   "{\"Condition\":\"EqualsAny\",\"Property\":\"VideoRangeType\",\"Value\":\"SDR\",\"IsRequired\":true}]},"
   "{\"Type\":\"Video\",\"Codec\":\"h264\",\"Conditions\":["
@@ -361,7 +362,9 @@ int jf_audio_now(void) { return aud_now; }
 int jf_converting(void) { return !strcmp(play_method, "Transcode"); }
 
 int jf_playback(const JfItem *it, char *out, size_t n, int max_bps) {
-  char path[300], *body = malloc(strlen(DEVICE_PROFILE) + 300);
+  char path[300], profile[sizeof DEVICE_PROFILE], *body = malloc(sizeof DEVICE_PROFILE + 300);
+  const char *plat = getenv("PLATFORM");
+  snprintf(profile, sizeof profile, DEVICE_PROFILE, plat && !strcmp(plat, "h700") && settings.hwdec ? 10 : 8);   // in software 10-bit is too slow
   // A converter still running for the last stream (a reconnect asks for a fresh one while the old is open): stop it
   // first, or the server runs two and the new one takes far longer to start
   if (play_session[0] && !strcmp(play_method, "Transcode")) {
@@ -376,7 +379,7 @@ int jf_playback(const JfItem *it, char *out, size_t n, int max_bps) {
     if (ask >= 0) snprintf(aud, sizeof aud, "\"AudioStreamIndex\":%d,", ask);
     sprintf(body, "{\"DeviceProfile\":%s,\"MaxStreamingBitrate\":%d,\"EnableDirectPlay\":true,%s"
             "\"EnableDirectStream\":true,\"EnableTranscoding\":true,\"AllowVideoStreamCopy\":true,"
-            "\"AllowAudioStreamCopy\":false,\"AutoOpenLiveStream\":true}", DEVICE_PROFILE, max_bps, aud);
+            "\"AllowAudioStreamCopy\":false,\"AutoOpenLiveStream\":true}", profile, max_bps, aud);
     if (j) cJSON_Delete(j);
     j = http_json("POST", path, body, NULL);
     if (!j) break;
