@@ -17,6 +17,7 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 - **SD card & cover grid:** browse folders and videos with thumbnails, runtime, codec and resume progress. Film folders display as a cover grid using local artwork (`Film.jpg`, `poster.jpg`, etc.) or extracted frames.
 - **Jellyfin:** auto-discovers your server (or asks for its address when it can't find it) and signs in with Quick Connect. Supports Continue watching, Next up, cover grids, direct play or automatic transcoding, progress sync, Up next countdown, and Skip intro/recap/credits.
+- **Scrubbing & battery:** press **▼** while playing to scrub, with a picture of where you'll land (decoded from the film, or Jellyfin's trickplay images when the server has them; up to 1080p). The controls also tell you what time the film will be over (if the handheld's clock is set) and how much battery is left.
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
 - **Speaker sound:** Options → Audio: `Movie` or `Anime` make voices clearer and even out quiet and loud scenes on a small speaker. `Balanced` leaves the sound alone. On the H700, headphones, Bluetooth and USB sound are always left alone, and Kino says when the sound moves between them and the speaker.
 - **Wi-Fi sign:** next to the item count in the lists while connected, with dim outer arcs when the signal is weak.

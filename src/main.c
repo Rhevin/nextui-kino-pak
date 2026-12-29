@@ -476,7 +476,7 @@ static int job_run(void *u) {
     case J_POLL: job_result = jf_qc_poll(); break;
     case J_LIST: job_n = job_id[0] ? jf_children(job_id, job_type, &job_items) : jf_views(&job_items); break;
     case J_PLAY: job_result = jf_playback(&playing_jf, jf_play_url, sizeof jf_play_url, QUALITY_BPS[settings.quality]);
-      if (job_result) jf_segments_load(playing_jf.id);   // intro, recap, credits: the skip button
+      if (job_result) { jf_segments_load(playing_jf.id); jf_trickplay_load(playing_jf.id); }   // skip button; scrub pictures
       break;
     case J_NEXT: job_result = jf_next_episode(&playing_jf, &next_jf); break;
   }
@@ -618,6 +618,7 @@ static void job_finished(void) {
     { char w[120]; wifi_describe(w, sizeof w); net_log(NULL, "Wi-Fi: %s", w); }
     net_log(NULL, "open at %.0f s, %s", start, job_result == 2 ? "transcoded" : job_result == 1 ? "direct" : "server didn't answer");
     player_open(playing, start, jf_again);
+    { char u[1400]; jf_stream_url(&playing_jf, u, sizeof u); preview_source(u, playing_jf.id); }   // the original, for scrubbing
     wifi_power_save(0);
     if (!lost_tries) jf_report(0, playing_jf.id, start, 0);
     if (screen == SCR_OPTIONS) player_pause(1);   // another sound track, chosen in Options: back to it paused
@@ -739,6 +740,7 @@ static void play(int i, int from_start) {
   double pos = 0;
   if (!from_start && store_resume(playing, &pos, NULL) != RES_PARTIAL) pos = 0;
   player_open(playing, pos, 0);
+  preview_source(playing, NULL);
   opening = 1;
   screen = SCR_PLAY;
   on_bar = 0;
@@ -754,6 +756,7 @@ static void save_position(void) {
 
 static void stop(int ended) {
   on_bar = 0; lost_tries = 0; retry_at = 0;
+  preview_source("", NULL);
   wifi_power_save(1);
   player_drop();
   if (jf_playing) {
@@ -872,6 +875,7 @@ static void draw_detail_jf(void) {
   draw_thumb_area(70, 126, url, url[0] == 0);
   int ep_of_series = !strcmp(it->type, "Episode") && it->series[0];   // episodes: the series is the title
   title_scroll(DOT_TITLE, ep_of_series ? it->series : it->name, 70, 366 - DY_SHORT, DOT_TEXT, 360);   // too long: it scrolls
+  if (ep_of_series && dot_text_w(dot, DOT_TITLE, it->name) > 180) title_scrolls = 1;   // the list's row scrolls the episode's name
   jf_label(it, buf, sizeof buf);
   if (ep_of_series) { size_t l = strlen(buf); snprintf(buf + l, sizeof buf - l, " · %s", it->name); }
   dot_text(dot, DOT_LABEL_T, buf, 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
@@ -1297,6 +1301,62 @@ static void draw_video(void) {
 // higher on the Smart Pro). It slides up and down (dot_slide; e: how far up, 0-1) and what's on it moves with it; the
 // pills at the top fade with it.
 #define BAND_Y (500 - DY)
+// The battery: its level, and charging or not. Read every 5 s; 0 when there's no battery.
+static int battery(int *pct, int *charging) {
+  static Uint32 at; static int ok, p, c;
+  if (shots_mode) { *pct = 12; *charging = 0; return 1; }   // the shots: low
+  if (!at || SDL_GetTicks() - at > 5000) {
+    at = SDL_GetTicks(); ok = 0;
+    static const char *const DIRS[] = { "/sys/class/power_supply/axp2202-battery", "/sys/class/power_supply/battery" };
+    for (int i = 0; i < 2 && !ok; i++) {
+      char f[120], v[32]; FILE *fp;
+      snprintf(f, sizeof f, "%s/capacity", DIRS[i]);
+      if (!(fp = fopen(f, "r"))) continue;
+      ok = fscanf(fp, "%d", &p) == 1; fclose(fp);
+      snprintf(f, sizeof f, "%s/status", DIRS[i]); c = 0;
+      if ((fp = fopen(f, "r"))) { c = fgets(v, sizeof v, fp) && (!strncmp(v, "Charging", 8) || !strncmp(v, "Full", 4)); fclose(fp); }
+    }
+  }
+  *pct = p; *charging = c;
+  return ok;
+}
+static int clock_at(double secs_from_now, char *out, size_t n) {   // "22:40"; 0: the handheld's clock isn't set (1970)
+  time_t now = time(NULL), t = now + (time_t)secs_from_now;
+  if (now < 1735689600) return 0;   // before 2025
+  strftime(out, n, "%H:%M", localtime(&t));
+  return 1;
+}
+// Top right, left of the source pill: a battery drawn in dots' terms (outline, level) and the per cent.
+static int draw_battery_pill(int right) {   // returns its left edge (right when not drawn)
+  int pct, chg;
+  if (!battery(&pct, &chg)) return right;
+  char s[48];
+  if (chg) snprintf(s, sizeof s, "%d %% · CHARGING", pct);
+  else snprintf(s, sizeof s, "%d %%", pct);
+  int tw = dot_text_w(dot, DOT_PILL_MONO, s), bw = 34, w = 24 + bw + 14 + tw + 24, x = right - w, y = 36;
+  dot_rect(dot, x, y, w, DOT_PILL_H, DOT_PILL_H / 2, DOT_CARD, 219);
+  int bx = x + 24, by = y + (DOT_PILL_H - 18) / 2;
+  dot_rect(dot, bx, by, bw - 4, 18, 4, DOT_TEXT, 255);                 // the outline
+  dot_rect(dot, bx + 2, by + 2, bw - 8, 14, 3, DOT_CARD, 255);
+  dot_rect(dot, bx + bw - 4, by + 5, 4, 8, 1, DOT_TEXT, 255);          // the tip
+  int fill = (bw - 12) * (pct < 0 ? 0 : pct > 100 ? 100 : pct) / 100;
+  if (fill > 0) dot_rect(dot, bx + 4, by + 4, fill, 10, 2, pct <= 15 && !chg ? DOT_WARN : DOT_TEXT, 255);
+  dot_text(dot, DOT_PILL_MONO, s, bx + bw + 14, y + DOT_PILL_H / 2 - dot_line_h(dot, DOT_PILL_MONO) / 2, DOT_TEXT, DOT_LEFT, 0);
+  return x;
+}
+// Scrubbing: the picture at the knob's time, above the band, over the knob (kept on the screen).
+static SDL_Texture *preview_tex;
+static void draw_preview(int knob_x, int bottom) {
+  int w, h, fresh; double t;
+  if (!preview_texture(ren, &preview_tex, &w, &h, &t, &fresh)) return;
+  int dw = 300, dh = dw * h / w, x = knob_x - dw / 2, y = bottom - dh - 24;
+  if (x < 40) x = 40;
+  if (x + dw > RIGHT) x = RIGHT - dw;
+  dot_rect(dot, x - 6, y - 6, dw + 12, dh + 12, 16, DOT_CARD, 235);
+  SDL_SetTextureAlphaMod(preview_tex, fresh ? 255 : 150);   // an older picture while the next is made
+  SDL_RenderCopy(ren, preview_tex, NULL, &(SDL_Rect){ x, y, dw, dh });
+  SDL_SetTextureAlphaMod(preview_tex, 255);
+}
 static int band_top = 768;   // where the band's top is now (the screen's height when it's down): the toast goes above it
 static void draw_overlay(float e) {
   dot_set_accent(dot, player_accent());
@@ -1304,10 +1364,25 @@ static void draw_overlay(float e) {
   int off = (int)lroundf((1 - e) * (H - BAND_Y));   // how far below its place the band is
   band_top = BAND_Y + off;
   dot_set_alpha(dot, e);
-  dot_pill(dot, 40, 36, playing_title, 1, 0, DOT_LEFT);
   MediaInfo mi;
-  if (jf_playing) dot_pill(dot, RIGHT, 36, jf_transcoded ? "Jellyfin · converted" : "Jellyfin · direct", 0, 1, DOT_RIGHT);
-  else if (media_info(playing, &mi)) { media_audio_label(&mi, buf, sizeof buf); dot_pill(dot, RIGHT, 36, buf, 0, 1, DOT_RIGHT); }
+  int sw = 0;
+  if (jf_playing) sw = dot_pill(dot, RIGHT, 36, jf_transcoded ? "Jellyfin · converted" : "Jellyfin · direct", 0, 1, DOT_RIGHT);
+  else if (media_info(playing, &mi)) { media_audio_label(&mi, buf, sizeof buf); sw = dot_pill(dot, RIGHT, 36, buf, 0, 1, DOT_RIGHT); }
+  int free_x = draw_battery_pill(RIGHT - sw - (sw ? 12 : 0));
+  {   // the title in what's left of the row, cut with … (the pill adds 48 + 28 for its dot)
+    char t[sizeof playing_title + 4]; snprintf(t, sizeof t, "%s", playing_title);
+    int maxw = free_x - 12 - 40 - 76;
+    size_t l = strlen(t);
+    if (dot_text_w(dot, DOT_UI, t) > maxw) {
+      while (l > 1) {
+        do l--; while (l > 0 && ((unsigned char)t[l] & 0xc0) == 0x80);   // a whole UTF-8 character
+        while (l > 0 && t[l - 1] == ' ') l--;
+        snprintf(t + l, sizeof t - l, "…");
+        if (dot_text_w(dot, DOT_UI, t) <= maxw) break;
+      }
+    }
+    dot_pill(dot, 40, 36, t, 1, 0, DOT_LEFT);
+  }
   dot_set_alpha(dot, 1);
   if (off >= H - BAND_Y) return;
   double pos = player_pos(), len = player_duration();
@@ -1321,12 +1396,16 @@ static void draw_overlay(float e) {
   fmt_time(len, dur, sizeof dur); snprintf(buf, sizeof buf, "/ %s", dur);
   dot_text(dot, DOT_LABEL_T, buf, lx, 546 - dy, DOT_LABEL, DOT_LEFT, 0);
   dot_adot(dot, lx, 588 - dy, dot_accent(dot));
-  dot_text(dot, DOT_LABEL_T, paused ? "Paused" : "Playing", lx + 32, 584 - dy, DOT_TEXT, DOT_LEFT, 0);
+  char status[24] = "Playing";   // playing: when it ends, at this speed from now
+  if (paused) snprintf(status, sizeof status, "Paused");
+  else if (len > 0 && player_pos() < len) { char at[8]; if (clock_at(len - player_pos(), at, sizeof at)) snprintf(status, sizeof status, "Ends %s", at); }
+  dot_text(dot, DOT_LABEL_T, status, lx + 32, 584 - dy, DOT_TEXT, DOT_LEFT, 0);
   int seeking = !on_bar && SDL_GetTicks() < seek_until ? seek_dir : 0;   // the pressed side is lit, with the ring
   dot_round(dot, 702 + DW, 570 - dy, DOT_I_BACK, 0, seeking < 0 ? DOT_FOCUS | DOT_ON : 0);
   dot_round(dot, 806 + DW, 570 - dy, paused ? DOT_I_PLAY : DOT_I_PAUSE, 1, seeking || on_bar ? 0 : DOT_FOCUS);
   dot_round(dot, 900 + DW, 570 - dy, DOT_I_FWD, 0, seeking > 0 ? DOT_FOCUS | DOT_ON : 0);
   dot_progress(dot, 76, 644 - dy, CW - 72, len > 0 ? (float)(pos / len) : 0, on_bar ? 2 : 1);
+  if (on_bar && !off) draw_preview(76 + (int)((CW - 72) * (len > 0 ? pos / len : 0)), band_top);
   // the buttons: the longest way of putting it that fits (the Brick's narrower band gets the short one)
   static const char *const HINTS[] = { "◀ ▶ 10 s · ▲ audio, subs · ▼ scrub · L1 R1 filter · L2 R2 aspect",
                                        "◀ ▶ 10 s · ▲ audio, subs · ▼ scrub · L1 R1 L2 R2 picture",
@@ -1942,6 +2021,7 @@ static void on_button(int b) {
         scrub_to += (b == BTN_LEFT || b == BTN_L1 ? -step : step);
         if (scrub_to < 0) scrub_to = 0;
         if (len > 0 && scrub_to > len - 1) scrub_to = len - 1;
+        preview_want(scrub_to);
         break;
       }
       case BTN_A: player_seek_to(scrub_to); on_bar = 0; break;
@@ -1954,7 +2034,7 @@ static void on_button(int b) {
     int was_visible = player_paused() || SDL_GetTicks() < overlay_until;
     overlay_until = SDL_GetTicks() + DOT_AUTOHIDE_MS;
     switch (b) {
-      case BTN_DOWN: if (was_visible) { on_bar = 1; scrub_to = player_pos(); } break;
+      case BTN_DOWN: if (was_visible) { on_bar = 1; scrub_to = player_pos(); preview_want(scrub_to); } break;
       case BTN_A: player_pause(!player_paused()); break;
       case BTN_LEFT: case BTN_RIGHT:
         seek_dir = b == BTN_LEFT ? -1 : 1;
@@ -2100,6 +2180,10 @@ static void shots(const char *out) {
   shot(out, "playing");
   on_button(BTN_RIGHT); pump(200); shot(out, "playing-seek");
   on_button(BTN_DOWN); for (int i = 0; i < 12; i++) on_button(BTN_RIGHT);
+  for (int i = 0; i < 100; i++) {   // the picture at the knob (made a quarter second after it stops; qemu is slow)
+    int w, h, fresh; double t; pump(100);
+    if (preview_texture(ren, &preview_tex, &w, &h, &t, &fresh) && fresh) break;
+  }
   shot(out, "playing-scrub"); on_button(BTN_B);
   for (int i = 0; i < FILTER_CRT; i++) on_button(BTN_R1);
   pump(600); player_frame(); shot(out, "playing-crt");
@@ -2241,7 +2325,7 @@ static void sleep_shut(void) {
     if (!wait || SDL_GetTicks() - since < wait) continue;
     since = SDL_GetTicks();
     if (lid_charging()) continue;   // as NextUI: only the screen is off
-    if (player_active()) { player_suspend(); closed = 1; }
+    if (player_active()) { player_suspend(); preview_source("", NULL); closed = 1; }   // no file or connection open through the sleep
     if (!lid_suspend()) fprintf(stderr, "lid: suspend failed, trying again in %u s\n", wait / 1000);
     since = SDL_GetTicks();
   }
@@ -2249,7 +2333,7 @@ static void sleep_shut(void) {
   fprintf(stderr, "lid: open\n");
   if (closed && jf_playing) {   // the Wi-Fi takes about 5 s to come back; then as for a stream that broke off
     jf_again = 1; lost_tries = 1; retry_at = SDL_GetTicks() + 5000;
-  } else if (closed) player_open(playing, player_pos(), 1);
+  } else if (closed) { player_open(playing, player_pos(), 1); preview_source(playing, NULL); }
   if (screen == SCR_NEXT) next_at += SDL_GetTicks() - t0;   // the countdown stood still
   awake_at = SDL_GetTicks(); overlay_until = awake_at + DOT_AUTOHIDE_MS;
 }
@@ -2342,6 +2426,7 @@ int main(int argc, char **argv) {
   if (!shots_dir) wifi_start();
   snprintf(p, sizeof p, "%s/cache", user);
   media_start(p);
+  preview_start();
 
   shots_mode = shots_dir != NULL;
   dot_set_still(dot, shots_mode);   // screenshots: everything drawn where it ends up (Dot, Motion)
@@ -2463,6 +2548,7 @@ int main(int argc, char **argv) {
   double quit_pos = jf_pos_at_quit >= 0 ? jf_pos_at_quit : player_pos();
   if (player_active()) { save_position(); player_close(); }
   store_save();
+  preview_stop();
   media_stop();
   if (thumb_tex) SDL_DestroyTexture(thumb_tex);
   for (int i = 0; i < 32; i++) if (ptex[i].t) SDL_DestroyTexture(ptex[i].t);

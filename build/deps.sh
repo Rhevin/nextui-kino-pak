@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs inside the build container: builds FreeType, FriBidi, HarfBuzz, libass, SDL2_ttf, libplacebo, FFmpeg and libmpv as static libraries into
-# build/out/prefix. Each library is built once; delete build/out/prefix/.<name> to build it again.
+# build/out/prefix. Each library is built once; delete build/out/prefix/.<name> to build it again. FFmpeg and mpv are
+# also built again when Kino's own code in them changes.
 set -e
 PART=$1   # text (FreeType to libplacebo), ffmpeg, or mpv (last: it needs both)
 P=/w/build/out/prefix
@@ -69,7 +70,8 @@ if [ "$PART" = text ] && [ ! -f $P/.libplacebo ]; then
   ninja $J -C build && ninja -C build install >/dev/null && touch $P/.libplacebo || exit 1
 fi
 
-if [ "$PART" = ffmpeg ] && [ ! -f $P/.ffmpeg ]; then
+CEDAR=$(cksum < /w/src/cedar/cedardec.c | cut -d' ' -f1)
+if [ "$PART" = ffmpeg ] && [ ! -f $P/.ffmpeg-$CEDAR ]; then
   unpack ffmpeg-9.1 ffmpeg-9.1.tar.xz && cd $S/ffmpeg-9.1
   # Kino's decoders on the Brick's video engine (src/cedar): after FFmpeg's own, so those stay the default.
   cp /w/src/cedar/cedardec.c libavcodec/
@@ -82,16 +84,17 @@ if [ "$PART" = ffmpeg ] && [ ! -f $P/.ffmpeg ]; then
     --disable-programs --disable-doc --disable-debug --disable-encoders --disable-muxers --disable-devices \
     --disable-hwaccels --disable-vaapi --disable-vdpau --disable-xlib --disable-libxcb --disable-sdl2 \
     --disable-iconv --disable-lzma --disable-bzlib --enable-network --enable-zlib --extra-cflags="$CFLAGS" >/dev/null
-  make -s $J >/dev/null && make -s install >/dev/null && touch $P/.ffmpeg || exit 1
+  make -s $J >/dev/null && make -s install >/dev/null && touch $P/.ffmpeg-$CEDAR || exit 1
 fi
 
-if [ "$PART" = mpv ] && [ ! -f $P/.mpv-alsa ]; then
+YUV=$(cksum < /w/build/mpv-sw-yuv.py | cut -d' ' -f1)
+if [ "$PART" = mpv ] && [ ! -f $P/.mpv-alsa-$YUV ]; then
   unpack mpv-0.42.0 mpv-0.42.0.tar.gz && cd $S/mpv-0.42.0
   python3 -I /w/build/mpv-sw-yuv.py video/out/libmpv_sw.c || exit 1
   # libmpv only; video comes out through the software render API, sound through SDL2, on the H700 through ALSA.
   meson setup build --cross-file "$CROSS" --prefix=$P --libdir=lib --default-library=static --auto-features=disabled \
     -Dlibmpv=true -Dcplayer=false -Dbuild-date=false -Dmanpage-build=disabled -Dhtml-build=disabled \
     -Dpdf-build=disabled -Dsdl2-audio=enabled -Dalsa=enabled -Dzlib=enabled -Diconv=disabled -Dgl=disabled -Dvulkan=disabled -Dlua=disabled -Djavascript=disabled
-  ninja $J -C build && ninja -C build install >/dev/null && touch $P/.mpv-alsa || exit 1
+  ninja $J -C build && ninja -C build install >/dev/null && touch $P/.mpv-alsa-$YUV || exit 1
 fi
 echo "$PART ok"
