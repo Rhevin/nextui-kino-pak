@@ -67,6 +67,7 @@ typedef struct {
   int autonext;                              // play the next episode when one ends (after a countdown)
   int dim;                                   // DIM_*: darker than the screen's lowest brightness (START)
   int hidden;                                // list files and folders whose names start with a dot
+  int list;                                  // libraries (covers) as a list with the info card beside it
   int recent;                                // how many films "Recently played" lists, 0: no such row
   int sound;                                 // SOUND_*: the speaker's sound (Options > Audio)
 } Settings;
