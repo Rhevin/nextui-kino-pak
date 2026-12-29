@@ -31,7 +31,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT, SCR_DOWNLOAD };
 enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
-       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, NOPT };   // Ground light: settings.txt only
+       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
 static const char *TAB_NAMES[NTABS] = { "Picture", "Audio", "Subtitles", "Brick" };
@@ -45,6 +45,7 @@ static int opt_tab(int o) { int t = 0; while (t + 1 < NTABS && o >= TAB_FIRST[t 
 
 typedef struct {
   char name[256]; int dir, virt;   // virt: the Jellyfin row at the SD card root
+  int recent;                      // the "Recently played" row in Videos
   time_t mtime;                    // "Recently added" in a local grid
   char cover[1100]; int cover_set; // local grid: a picture next to it, "frame:<video>", or "" (worked out once)
 } Item;
@@ -55,6 +56,7 @@ static int running = 1, screen = SCR_BROWSE, opt_back, opt_sel, opt_resume_play,
 static char root[1024], home[1024], cwd[1100];   // root: the SD card; home: its Videos folder, where Kino starts
 static Item *items;
 static int nitems, cursor, top, depth, stack[MAXDEPTH];
+static int in_recent;   // the list is the last played films: cwd is Videos, names are paths from there
 static char playing[1400], playing_title[256];
 static Uint32 overlay_until, toast_until, seek_until;
 static int seek_dir;   // -1/1: the rewind/forward button shows the last seek for a moment
@@ -230,18 +232,24 @@ static int is_video(const char *name) {
 }
 
 static void title_of(const char *name, char *out, size_t n) {
-  snprintf(out, n, "%s", name);
+  const char *b = strrchr(name, '/');   // a last played film is named by its path
+  snprintf(out, n, "%s", b ? b + 1 : name);
   char *d = strrchr(out, '.'); if (d && d != out) *d = 0;
   for (char *p = out; *p; p++) if (*p == '_') *p = ' ';
 }
 
 static void item_path(int i, char *out, size_t n) { snprintf(out, n, "%s/%.255s", cwd, items[i].name); }
 
+// Not listed: names that start with a dot, unless Options says so. Never "." and "..", nor macOS's "._Film.mkv" (no film).
+static int skipped(const char *n) {
+  return n[0] == '.' && (!settings.hidden || !n[1] || n[1] == '_' || !strcmp(n, ".."));
+}
+
 static int count_dir(const char *path) {
   DIR *d = opendir(path); if (!d) return 0;
   int n = 0; struct dirent *e;
   while ((e = readdir(d))) {
-    if (e->d_name[0] == '.') continue;
+    if (skipped(e->d_name)) continue;
     char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
     if (stat(p, &st) == 0 && (S_ISDIR(st.st_mode) || is_video(e->d_name))) n++;
   }
@@ -251,7 +259,7 @@ static int count_dir(const char *path) {
 
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 
-static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
+static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3", "Show - 02" (anime; also "- 02v2")
   for (const char *p = n; *p; p++) {
     if ((*p == 's' || *p == 'S') && isdigit((unsigned char)p[1])) {
       const char *q = p + 1; while (isdigit((unsigned char)*q)) q++;
@@ -259,8 +267,25 @@ static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
     }
     if (isdigit((unsigned char)*p) && (p[1] == 'x' || p[1] == 'X') && isdigit((unsigned char)p[2]) && (p == n || !isalnum((unsigned char)p[-1]))) return 1;
     if (!strncasecmp(p, "episode", 7) || (!strncasecmp(p, "ep", 2) && (p[2] == ' ' || p[2] == '.') && isdigit((unsigned char)p[3]) && (p == n || !isalpha((unsigned char)p[-1])))) return 1;
+    if (!strncmp(p, " - ", 3) && isdigit((unsigned char)p[3]) && isdigit((unsigned char)p[4])) {   // not a year: 2 or 3 digits
+      const char *q = p + 5; if (isdigit((unsigned char)*q)) q++;
+      if (*q == 'v' && isdigit((unsigned char)q[1])) q += 2;
+      if (!*q || *q == '.' || !strncmp(q, " [", 2) || !strncmp(q, " (", 2) || !strncmp(q, " - ", 3) || !strncmp(q, " END", 4)) return 1;
+    }
   }
   return 0;
+}
+
+// The last played films in Videos, newest first, into out (or NULL: only how many).
+static int recents(Item *out) {
+  int n = 0; const char *p; size_t l = strlen(home);
+  for (int i = 0; n < settings.recent && (p = store_recent(i)); i++) {
+    if (strncmp(p, home, l) || p[l] != '/' || strlen(p + l + 1) >= sizeof out->name) continue;
+    if ((!settings.hidden && strstr(p + l, "/.")) || !file_exists(p)) continue;
+    if (out) snprintf(out[n].name, sizeof out[n].name, "%s", p + l + 1);
+    n++;
+  }
+  return n;
 }
 
 static const char *PICS[] = { "poster.jpg", "folder.jpg", "cover.jpg", "poster.png", "folder.png", "cover.png", NULL };
@@ -279,7 +304,7 @@ static const char *cover_of(int i) {   // a picture next to the film, else frame
     if (folder_picture(p, c, sizeof c)) { snprintf(it->cover, sizeof it->cover, "%s", c); return it->cover; }
     DIR *d = opendir(p); struct dirent *e; char first[256] = "";
     while (d && (e = readdir(d)))
-      if (e->d_name[0] != '.' && is_video(e->d_name) && (!first[0] || natcmp(e->d_name, first) < 0)) snprintf(first, sizeof first, "%s", e->d_name);
+      if (!skipped(e->d_name) && is_video(e->d_name) && (!first[0] || natcmp(e->d_name, first) < 0)) snprintf(first, sizeof first, "%s", e->d_name);
     if (d) closedir(d);
     if (first[0]) snprintf(it->cover, sizeof it->cover, "frame:%.900s/%s", p, first);
     return it->cover;
@@ -348,7 +373,7 @@ static void want_media(void) {
   if (cursor < nitems && !items[cursor].dir) item_path(cursor, sel, sizeof sel);
   media_want(sel, paths, n);
   folder_count = -1;
-  if (cursor < nitems && items[cursor].dir && !items[cursor].virt) { item_path(cursor, sel, sizeof sel); folder_count = count_dir(sel); }
+  if (cursor < nitems && items[cursor].dir && !items[cursor].virt) { item_path(cursor, sel, sizeof sel); folder_count = items[cursor].recent ? recents(NULL) : count_dir(sel); }
 }
 
 static void set_cursor(int c) {
@@ -367,18 +392,24 @@ static void set_cursor(int c) {
 
 static void list_dir(void) {
   free(items); items = NULL; nitems = 0;
+  if (in_recent && !recents(NULL)) { in_recent = 0; depth--; }   // none left, or turned off: back in Videos
+  if (in_recent) {
+    items = calloc(RECENT_MAX, sizeof *items); nitems = recents(items);
+    local_grid = top = 0; set_cursor(0);
+    return;
+  }
   DIR *d = opendir(cwd);
   int cap = 0;
   struct dirent *e;
   while (d && (e = readdir(d))) {
-    if (e->d_name[0] == '.') continue;
+    if (skipped(e->d_name)) continue;
     char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", cwd, e->d_name);
     if (stat(p, &st) != 0) continue;
     int dir = S_ISDIR(st.st_mode);
     if (!dir && !is_video(e->d_name)) continue;
     if (nitems == cap) { cap = cap ? cap * 2 : 64; items = realloc(items, cap * sizeof *items); }
     snprintf(items[nitems].name, sizeof items[nitems].name, "%s", e->d_name);
-    items[nitems].mtime = st.st_mtime; items[nitems].cover_set = 0; items[nitems].virt = 0;
+    items[nitems].mtime = st.st_mtime; items[nitems].cover_set = items[nitems].virt = items[nitems].recent = 0;
     items[nitems++].dir = dir;
   }
   if (d) closedir(d);
@@ -403,13 +434,15 @@ static void list_dir(void) {
     }
     nitems = k;
   }
-  if (!strcmp(cwd, home) && !shots_mode) {   // Videos, where Kino starts, begins with Jellyfin
-    items = realloc(items, (nitems + 1) * sizeof *items);
-    memmove(items + 1, items, nitems * sizeof *items);
-    memset(items, 0, sizeof *items);
+  if (!strcmp(cwd, home) && !shots_mode) {   // Videos, where Kino starts, begins with Jellyfin and the last played films
+    int n = recents(NULL) ? 2 : 1;
+    items = realloc(items, (nitems + n) * sizeof *items);
+    memmove(items + n, items, nitems * sizeof *items);
+    memset(items, 0, n * sizeof *items);
     snprintf(items[0].name, sizeof items[0].name, "Jellyfin");
     items[0].dir = items[0].virt = 1;
-    nitems++;
+    if (n == 2) { snprintf(items[1].name, sizeof items[1].name, "Recently played"); items[1].dir = items[1].recent = 1; }
+    nitems += n;
   }
   top = 0;
   set_cursor(0);
@@ -632,12 +665,15 @@ static void job_finished(void) {
 
 
 
-static void local_sort_next(void) {   // SELECT in a local grid: as in Jellyfin
+static void relist(void) {   // the folder again, with the cursor on the same name
   char keep[256] = ""; if (cursor < nitems) snprintf(keep, sizeof keep, "%s", items[cursor].name);
-  settings.sort = (settings.sort + 1) % NSORT;
-  settings_save();
   list_dir();
   for (int i = 0; i < nitems; i++) if (!strcmp(items[i].name, keep)) { set_cursor(i); break; }
+}
+static void local_sort_next(void) {   // SELECT in a local grid: as in Jellyfin
+  settings.sort = (settings.sort + 1) % NSORT;
+  settings_save();
+  relist();
   show_notice(DOT_I_FILM, "SORT", SORT_NAMES[settings.sort], settings.sort + 1, NSORT);
 }
 
@@ -645,13 +681,26 @@ static void enter_dir(void) {
   if (items[cursor].virt) { jf_enter(); return; }
   if (depth + 1 >= MAXDEPTH) return;
   stack[depth++] = cursor;
+  if (items[cursor].recent) { in_recent = 1; list_dir(); return; }
   size_t l = strlen(cwd);
   snprintf(cwd + l, sizeof cwd - l, "/%s", items[cursor].name);
   list_dir();
 }
 
+// From the last played films to the folder of the one that played, as if walked into: for the next episode.
+static void leave_recent(void) {
+  char rel[1400]; snprintf(rel, sizeof rel, "%s", playing + strlen(home));   // "/Show/01.mkv"
+  *strrchr(rel, '/') = 0;
+  int n = 0; for (char *p = rel; *p; p++) n += *p == '/';
+  if (depth + n > MAXDEPTH) return;
+  in_recent = 0; depth--;
+  while (n--) stack[depth++] = 0;
+  size_t l = strlen(cwd); snprintf(cwd + l, sizeof cwd - l, "%s", rel);
+}
+
 static void leave_dir(void) {
   if (!depth) return;
+  if (in_recent) { in_recent = 0; list_dir(); set_cursor(stack[--depth]); return; }
   char *s = strrchr(cwd, '/'), left[256] = "";
   if (s) { snprintf(left, sizeof left, "%s", s + 1); *s = 0; }
   list_dir();
@@ -763,6 +812,9 @@ static void stop(int ended) {
     player_close();
   }
   screen = SCR_BROWSE;
+  int changed = in_recent || !strcmp(cwd, home);   // the last played films, or their row
+  if (in_recent && ended) leave_recent();
+  if (changed) list_dir();
   select_path(playing);
   int was = cursor;
   if (ended && cursor + 1 < nitems && !items[cursor + 1].dir) set_cursor(cursor + 1);   // A plays the next one
@@ -901,7 +953,7 @@ static void draw_detail(void) {
     return;
   }
   if (it->dir) {
-    snprintf(buf, sizeof buf, folder_count == 1 ? "Folder · 1 item" : "Folder · %d items", folder_count);
+    snprintf(buf, sizeof buf, it->recent ? "Last %d played" : folder_count == 1 ? "Folder · 1 item" : "Folder · %d items", folder_count);
     dot_text(dot, DOT_LABEL_T, buf, 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
     return;
   }
@@ -1184,7 +1236,7 @@ static void draw_browse(void) {
     }
     rel[0] = 0;
   } else
-  snprintf(rel, sizeof rel, "%s", cwd + strlen(root));
+  snprintf(rel, sizeof rel, "%s%s", cwd + strlen(root), in_recent ? "/Recently played" : "");
   char *part[MAXDEPTH]; int np = 0;
   for (char *t = strtok(rel, "/"); t && np < MAXDEPTH; t = strtok(NULL, "/")) part[np++] = t;
   if (np > 2) snprintf(crumb, sizeof crumb, "…");
@@ -1199,7 +1251,7 @@ static void draw_browse(void) {
   int mixed = 0;   // folders (or the Jellyfin row) among the videos: keep the film icon to tell them apart
   for (int i = 0; i < nitems && !mixed; i++) mixed = items[i].dir || items[i].virt;
   static DotList dl;
-  unsigned key = (unsigned)jf_mode * 7u + (unsigned)jf_depth * 131u + (unsigned)nitems;   // which list: where, how long
+  unsigned key = (unsigned)jf_mode * 7u + (unsigned)jf_depth * 131u + (unsigned)in_recent * 13u + (unsigned)nitems;   // which list: where, how long
   for (const char *c = jf_mode ? jstack[jf_depth].name : cwd; *c; c++) key = key * 33u + (unsigned char)*c;
   dot_list(dot, &dl, (int)key, nitems, ROWS, top, cursor, 476, 484 + DW, DOT_PEEK_BELOW | DOT_PEEK_ABOVE, browse_row, &mixed);
   dot_header(dot, crumb, count);   // over the row before, peeking out under it
@@ -1614,12 +1666,15 @@ static void draw_options(void) {
     dot_opt(dot, x, y + 2 * P, cw, "Prefer", l1 ? l1 : "FILM'S OWN", f[O_PREFER]);
     dot_opt(dot, x, y + 3 * P, cw, "Then", l2 ? l2 : "NONE", f[O_PREFER2] | (*settings.prefer1 ? 0 : DOT_OFF));
   } else {
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(4 * P - 8) - 46, NULL);
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(6 * P - 8) - 46, NULL);
     dot_opt_toggle(dot, x, y, cw, "Hardware decoding", settings.hwdec, f[O_HWDEC]);
     dot_opt(dot, x, y + P, cw, "Jellyfin quality", QUALITY_NAMES[settings.quality], f[O_QUALITY]);
     dot_opt_toggle(dot, x, y + 2 * P, cw, "Play next episode", settings.autonext, f[O_AUTONEXT]);
     static const char *DIMS[NDIM] = { "OFF", "LOW", "MEDIUM", "HIGH" };
     dot_opt(dot, x, y + 3 * P, cw, "Night dim", DIMS[settings.dim], f[O_DIM]);
+    dot_opt_toggle(dot, x, y + 4 * P, cw, "Hidden files", settings.hidden, f[O_HIDDEN]);
+    char rec[8] = "OFF"; if (settings.recent) snprintf(rec, sizeof rec, "%d", settings.recent);
+    dot_opt(dot, x, y + 5 * P, cw, "Recently played", rec, f[O_RECENT]);
   }
   DotHint h[] = { { "<>", "Change" }, { "L1 R1", "Section" }, { "X", "Buttons" }, { "B", "Close" } };   // A changes too
   dot_dock(dot, h, 4);
@@ -1999,6 +2054,15 @@ static void change_option(int dir) {
     }
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
+    case O_RECENT:
+      settings.recent = (settings.recent + RECENT_MAX + 1 + dir) % (RECENT_MAX + 1);
+      if (!jf_mode && !player_active()) relist();   // while a film plays: when it stops
+      break;
+    case O_HIDDEN:
+      settings.hidden = !settings.hidden;
+      if (!jf_mode) relist();
+      if (player_active()) { media_want(NULL, NULL, 0); media_want_posters(NULL, 0); }   // as in play()
+      break;
     case O_QUALITY: settings.quality = (settings.quality + NQUALITY + dir) % NQUALITY; break;   // from the next film
   }
   settings_save();

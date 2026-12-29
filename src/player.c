@@ -85,8 +85,10 @@ static void on_property(mpv_event_property *p) {
   int64_t i = have && p->format == MPV_FORMAT_INT64 ? *(int64_t *)p->data : 0;
   int f = have && p->format == MPV_FORMAT_FLAG ? *(int *)p->data : 0;
   const char *str = have && p->format == MPV_FORMAT_STRING ? *(char **)p->data : "";
-  if (!strcmp(p->name, "time-pos")) o.pos = d;
-  else if (!strcmp(p->name, "duration")) o.dur = d;
+  // Kept here too, not only when the screen asks: with the bar hidden nobody does for 30 s, and a film that played to its
+  // end then looked like it broke off. Not while the old stream is still ending (its place isn't the new one's).
+  if (!strcmp(p->name, "time-pos")) { o.pos = d; if (active && !replaced && d > 0) last_pos = d; }
+  else if (!strcmp(p->name, "duration")) { o.dur = d; if (active && !replaced && d > 0) last_dur = d; }
   else if (!strcmp(p->name, "paused-for-cache")) o.wait = f;
   else if (!strcmp(p->name, "core-idle")) o.idle = f;
   else if (!strcmp(p->name, "pause")) o.pause = f;
@@ -399,7 +401,8 @@ void player_add_sub(const char *url, const char *title, const char *lang) {
 }
 
 void player_open(const char *path, double start) {
-  char opt[64]; snprintf(opt, sizeof opt, "start=%.1f,pause=no", start > 0 ? start : 0);
+  // From the card: with its read-ahead full, mpv would wake for every packet to top it up. It refills at 60 s left instead.
+  char opt[96]; snprintf(opt, sizeof opt, "start=%.1f,pause=no%s", start > 0 ? start : 0, strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60");
   player_apply_settings();
   if (loaded && !stopping) replaced++;   // the open one ends with STOP first (after a stop, that end is the stop's)
   const char *v[] = { "loadfile", path, "replace", "-1", opt, NULL };   // -1: the playlist index, mpv 0.38 and later
