@@ -1,4 +1,4 @@
-// Resume positions (<user>/resume.txt: "pos<TAB>duration<TAB>path", pos -1 = seen) and settings
+// Resume positions (<user>/resume.txt: "pos<TAB>duration<TAB>path", pos -1 = seen; the last played last) and settings
 // (<user>/settings.txt: "key=value"). Both are small text files written in full when they change.
 #include "kino.h"
 #include <stdio.h>
@@ -10,7 +10,7 @@ static Res *res;
 static int nres, capres, dirty;
 static char user[1024];
 
-Settings settings = { ASPECT_NOBARS, 0, 0, DEINT_AUTO, 1, 0, 1, FILTER_NONE, SORT_NAME, 0, QUALITY_4, SUBSIZE_M, "eng", "", "", "", 1, DIM_OFF, 0 };
+Settings settings = { ASPECT_NOBARS, 0, 0, DEINT_AUTO, 1, 0, 1, FILTER_NONE, SORT_NAME, 0, QUALITY_4, SUBSIZE_M, "eng", "", "", "", 1, DIM_OFF, 0, 3 };
 const char *DIM_NAMES[NDIM] = { "Off", "Low", "Medium", "High" };
 // Subtitle size: mpv's sub-scale on Kino's 54 (it scales styled ASS subtitles too, which a font size alone wouldn't)
 const char *SUBSIZE_NAMES[NSUBSIZE] = { "S", "M", "L", "XL" };
@@ -51,6 +51,7 @@ static void settings_load(void) {
     else if (!strcmp(k, "autonext")) settings.autonext = !!v;
     else if (!strcmp(k, "dim") && v >= 0 && v < NDIM) settings.dim = v;
     else if (!strcmp(k, "hidden")) settings.hidden = !!v;
+    else if (!strcmp(k, "recent") && v >= 0 && v <= RECENT_MAX) settings.recent = v;
     else if (!strcmp(k, "ground")) settings.ground = !!v;
     else if (!strcmp(k, "hwdec")) settings.hwdec = !!v;
     else if (!strcmp(k, "filter") && v >= 0 && v < NFILTER) settings.filter = v;
@@ -65,11 +66,11 @@ static void settings_load(void) {
 void settings_save(void) {
   char p[1100]; snprintf(p, sizeof p, "%s/settings.txt", user);
   FILE *f = fopen(p, "w"); if (!f) return;
-  fprintf(f, "aspect=%d\nbrightness=%d\ncontrast=%d\ndeinterlace=%d\nsubtitles=%d\nprefer1=%s\nprefer2=%s\naprefer1=%s\naprefer2=%s\nautonext=%d\nground=%d\nhwdec=%d\nfilter=%d\nsort=%d\nintro=%d\nquality=%d\nsubsize=%d\ndim=%d\nhidden=%d\n",
+  fprintf(f, "aspect=%d\nbrightness=%d\ncontrast=%d\ndeinterlace=%d\nsubtitles=%d\nprefer1=%s\nprefer2=%s\naprefer1=%s\naprefer2=%s\nautonext=%d\nground=%d\nhwdec=%d\nfilter=%d\nsort=%d\nintro=%d\nquality=%d\nsubsize=%d\ndim=%d\nhidden=%d\nrecent=%d\n",
           settings.aspect, settings.brightness, settings.contrast, settings.deint, settings.subs,
           *settings.prefer1 ? settings.prefer1 : "-", *settings.prefer2 ? settings.prefer2 : "-",
           *settings.aprefer1 ? settings.aprefer1 : "-", *settings.aprefer2 ? settings.aprefer2 : "-", settings.autonext,
-          settings.ground, settings.hwdec, settings.filter, settings.sort, settings.intro, settings.quality, settings.subsize, settings.dim, settings.hidden);
+          settings.ground, settings.hwdec, settings.filter, settings.sort, settings.intro, settings.quality, settings.subsize, settings.dim, settings.hidden, settings.recent);
   fclose(f);
 }
 
@@ -99,15 +100,20 @@ void store_set_resume(const char *path, double pos, double dur) {
   if (dur > 0 && (pos > dur * .95 || (dur > 1200 && dur - pos < 120))) pos = -1;
   Res *r = find(path);
   if (pos >= 0 && pos < (dur > 0 && dur * .05 < 30 ? dur * .05 : 30)) {
-    if (r && r->pos >= 0) { free(r->path); *r = res[--nres]; dirty = 1; }
+    if (r && r->pos >= 0) { free(r->path); memmove(r, r + 1, (&res[--nres] - r) * sizeof *r); dirty = 1; }
     return;
   }
   if (!r) {
     if (nres == capres) { capres = capres ? capres * 2 : 64; res = realloc(res, capres * sizeof *res); }
     r = &res[nres++]; r->path = strdup(path);
+  } else if (r != &res[nres - 1]) {   // played again: the last one now
+    Res it = *r; memmove(r, r + 1, (&res[nres - 1] - r) * sizeof *r);
+    r = &res[nres - 1]; *r = it;
   }
   r->pos = pos; r->dur = dur; dirty = 1;
 }
+
+const char *store_recent(int i) { return i < nres ? res[nres - 1 - i].path : NULL; }
 
 void store_save(void) {
   if (!dirty) return;
