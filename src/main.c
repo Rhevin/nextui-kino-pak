@@ -30,7 +30,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT };
 enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
-       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, NOPT };   // Ground light: settings.txt only
+       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
 static const char *TAB_NAMES[NTABS] = { "Picture", "Audio", "Subtitles", "Brick" };
@@ -231,11 +231,16 @@ static void title_of(const char *name, char *out, size_t n) {
 
 static void item_path(int i, char *out, size_t n) { snprintf(out, n, "%s/%.255s", cwd, items[i].name); }
 
+// Not listed: names that start with a dot, unless Options says so. Never "." and "..", nor macOS's "._Film.mkv" (no film).
+static int skipped(const char *n) {
+  return n[0] == '.' && (!settings.hidden || !n[1] || n[1] == '_' || !strcmp(n, ".."));
+}
+
 static int count_dir(const char *path) {
   DIR *d = opendir(path); if (!d) return 0;
   int n = 0; struct dirent *e;
   while ((e = readdir(d))) {
-    if (e->d_name[0] == '.') continue;
+    if (skipped(e->d_name)) continue;
     char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
     if (stat(p, &st) == 0 && (S_ISDIR(st.st_mode) || is_video(e->d_name))) n++;
   }
@@ -278,7 +283,7 @@ static const char *cover_of(int i) {   // a picture next to the film, else frame
     if (folder_picture(p, c, sizeof c)) { snprintf(it->cover, sizeof it->cover, "%s", c); return it->cover; }
     DIR *d = opendir(p); struct dirent *e; char first[256] = "";
     while (d && (e = readdir(d)))
-      if (e->d_name[0] != '.' && is_video(e->d_name) && (!first[0] || natcmp(e->d_name, first) < 0)) snprintf(first, sizeof first, "%s", e->d_name);
+      if (!skipped(e->d_name) && is_video(e->d_name) && (!first[0] || natcmp(e->d_name, first) < 0)) snprintf(first, sizeof first, "%s", e->d_name);
     if (d) closedir(d);
     if (first[0]) snprintf(it->cover, sizeof it->cover, "frame:%.900s/%s", p, first);
     return it->cover;
@@ -370,7 +375,7 @@ static void list_dir(void) {
   int cap = 0;
   struct dirent *e;
   while (d && (e = readdir(d))) {
-    if (e->d_name[0] == '.') continue;
+    if (skipped(e->d_name)) continue;
     char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", cwd, e->d_name);
     if (stat(p, &st) != 0) continue;
     int dir = S_ISDIR(st.st_mode);
@@ -628,12 +633,15 @@ static void job_finished(void) {
 
 
 
-static void local_sort_next(void) {   // SELECT in a local grid: as in Jellyfin
+static void relist(void) {   // the folder again, with the cursor on the same name
   char keep[256] = ""; if (cursor < nitems) snprintf(keep, sizeof keep, "%s", items[cursor].name);
-  settings.sort = (settings.sort + 1) % NSORT;
-  settings_save();
   list_dir();
   for (int i = 0; i < nitems; i++) if (!strcmp(items[i].name, keep)) { set_cursor(i); break; }
+}
+static void local_sort_next(void) {   // SELECT in a local grid: as in Jellyfin
+  settings.sort = (settings.sort + 1) % NSORT;
+  settings_save();
+  relist();
   show_notice(DOT_I_FILM, "SORT", SORT_NAMES[settings.sort], settings.sort + 1, NSORT);
 }
 
@@ -1560,12 +1568,13 @@ static void draw_options(void) {
     dot_opt(dot, x, y + 2 * P, cw, "Prefer", l1 ? l1 : "FILM'S OWN", f[O_PREFER]);
     dot_opt(dot, x, y + 3 * P, cw, "Then", l2 ? l2 : "NONE", f[O_PREFER2] | (*settings.prefer1 ? 0 : DOT_OFF));
   } else {
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(4 * P - 8) - 46, NULL);
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(5 * P - 8) - 46, NULL);
     dot_opt_toggle(dot, x, y, cw, "Hardware decoding", settings.hwdec, f[O_HWDEC]);
     dot_opt(dot, x, y + P, cw, "Jellyfin quality", QUALITY_NAMES[settings.quality], f[O_QUALITY]);
     dot_opt_toggle(dot, x, y + 2 * P, cw, "Play next episode", settings.autonext, f[O_AUTONEXT]);
     static const char *DIMS[NDIM] = { "OFF", "LOW", "MEDIUM", "HIGH" };
     dot_opt(dot, x, y + 3 * P, cw, "Night dim", DIMS[settings.dim], f[O_DIM]);
+    dot_opt_toggle(dot, x, y + 4 * P, cw, "Hidden files", settings.hidden, f[O_HIDDEN]);
   }
   DotHint h[] = { { "<>", "Change" }, { "L1 R1", "Section" }, { "X", "Buttons" }, { "B", "Close" } };   // A changes too
   dot_dock(dot, h, 4);
@@ -1821,6 +1830,11 @@ static void change_option(int dir) {
     }
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
+    case O_HIDDEN:
+      settings.hidden = !settings.hidden;
+      if (!jf_mode) relist();
+      if (player_active()) { media_want(NULL, NULL, 0); media_want_posters(NULL, 0); }   // as in play()
+      break;
     case O_QUALITY: settings.quality = (settings.quality + NQUALITY + dir) % NQUALITY; break;   // from the next film
   }
   settings_save();
