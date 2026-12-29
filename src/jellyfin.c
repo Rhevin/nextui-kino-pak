@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -579,6 +580,29 @@ static int playlist(char *text, char **line, int max) {   // its lines that aren
   for (char *l = strtok_r(text, "\r\n", &sv); l; l = strtok_r(NULL, "\r\n", &sv)) if (*l != '#') { if (n < max) line[n] = l; n++; }
   return n < max ? n : max;
 }
+// The list counts whole frames a piece (3.003 s at 23.976 fps), the converter cuts at whole seconds (3, 6, 9...). By the list
+// a converter that starts later in the film would start too late (1.9 s after half an hour), and the film's end (3.6 s of an
+// hour) isn't in it. So: each piece's real start, and as many as there are. Addresses without a start stay as they are.
+static void real_starts(JfSmall *s, const double *len) {
+  static const char KEY[] = "runtimeTicks=";
+  int n = s->n, sec = n > 1 ? (int)(len[0] + .0005) : 0; double all = 0;
+  if (sec < 1 || len[0] - sec > .2) return;
+  for (int i = 0; i < n; i++) { all += len[i]; if ((i < n - 1 && fabs(len[i] - len[0]) > .0005) || !strstr(s->piece[i], KEY)) return; }
+  int real = (int)ceil(all / sec - .01);
+  if (real < n || real > n + n / 10 + 1) return;
+  const char *one = s->piece[0], *q = strchr(one, '?'), *name = q, *key = strstr(one, KEY) + sizeof KEY - 1;
+  while (name && name > one && name[-1] != '/') name--;
+  if (!q || key < q || strncmp(name, "0.", 2)) return;
+  const char *rest = key + strspn(key, "0123456789");
+  size_t l = strlen(one) + 40;
+  char **np = calloc((size_t)real, sizeof *np); if (!np) return;
+  for (int i = 0; i < real; i++) {
+    np[i] = malloc(l);
+    snprintf(np[i], l, "%.*s%d%.*s%lld%s", (int)(name - one), one, i, (int)(key - name - 1), name + 1, (long long)i * sec * 10000000, rest);
+  }
+  for (int i = 0; i < n; i++) free(s->piece[i]);
+  free(s->piece); s->piece = np; s->n = real; s->listed = n;
+}
 int jf_small_open(const char *item_id, int audio, JfSmall *s, JfFile *f, const AVIOInterruptCB *cb) {
   memset(s, 0, sizeof *s);
   if (!jf_logged_in()) return JF_FILE_LOGIN;
@@ -616,12 +640,17 @@ int jf_small_open(const char *item_id, int audio, JfSmall *s, JfFile *f, const A
   if (main_ && (list = http("GET", main_, NULL, &err))) {
     int max = 0; for (const char *c = list; *c; c++) max += *c == '\n';
     int whole = strstr(list, "#EXT-X-ENDLIST") != NULL;
+    double *len = calloc((size_t)max + 1, sizeof *len); int lens = 0;
+    for (const char *c = list; (c = strstr(c, "#EXTINF:")) && lens < max; c += 8) len[lens++] = strtod(c + 8, NULL);
     s->piece = calloc((size_t)max + 1, sizeof *s->piece);
     s->n = playlist(list, s->piece, max + 1);
     for (int i = 0; i < s->n; i++) {   // to whole addresses
       char *p = joined(main_, s->piece[i]); size_t l = strlen(server) + strlen(p) + 1;
       s->piece[i] = malloc(l); snprintf(s->piece[i], l, "%s%s", server, p); free(p);
     }
+    s->listed = s->n;
+    if (lens == s->n) real_starts(s, len);
+    free(len);
     if (whole && s->n) r = JF_FILE_OK;   // else it broke off on the way
   }
   free(main_); free(master); free(list);

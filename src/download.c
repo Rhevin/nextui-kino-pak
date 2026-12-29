@@ -285,6 +285,18 @@ static int get_piece(const char *url, unsigned char **b, int *cap) {
   if (got != AVERROR_EOF && got) return got;
   return n && (**b != 0x47 || n % 188) ? AVERROR_INVALIDDATA : n;   // a .ts is packets of 188 bytes that begin with 0x47
 }
+// When its picture begins, in seconds (the first PES of a video stream with a time), or -1
+static double piece_start(const unsigned char *b, int n) {
+  for (; n >= 188; b += 188, n -= 188) {
+    if (b[0] != 0x47 || !(b[1] & 0x40) || !(b[3] & 0x10)) continue;
+    int o = 4 + (b[3] & 0x20 ? 1 + b[4] : 0);
+    if (o + 14 > 188) continue;
+    const unsigned char *p = b + o;
+    if (p[0] || p[1] || p[2] != 1 || (p[3] & 0xF0) != 0xE0 || !(p[7] & 0x80)) continue;
+    return ((int64_t)(p[9] >> 1 & 7) << 30 | p[10] << 22 | (p[11] >> 1) << 15 | p[12] << 7 | p[13] >> 1) / 90000.;
+  }
+  return -1;
+}
 static int http_error(int e) { return e == AVERROR_HTTP_NOT_FOUND || e == AVERROR_HTTP_BAD_REQUEST || e == AVERROR_HTTP_FORBIDDEN || e == AVERROR_HTTP_OTHER_4XX || e == AVERROR_HTTP_SERVER_ERROR; }
 static int fetch_small(DlItem *d, char *why, size_t wn) {
   JfSmall s; JfFile f = { 0 };
@@ -303,7 +315,7 @@ static int fetch_small(DlItem *d, char *why, size_t wn) {
   fprintf(stderr, "download: %.8s small, from piece %d of %d (%.1f MB)\n", d->id, d->piece, d->pieces, d->done / 1e6);
   small_files(d, &f, 0);
   unsigned char *b = NULL; int cap = 0, r = R_DONE;
-  int64_t synced = d->done, each = d->most / s.n; int mark = -1; Uint32 t0 = 0;
+  int64_t synced = d->done, each = d->most / s.n; int mark = -1; Uint32 t0 = 0; double last = -1;
   while (d->piece < s.n) {
     int got = stop_now(NULL) ? AVERROR_EXIT : get_piece(s.piece[d->piece], &b, &cap);
     if (got <= 0) {
@@ -313,6 +325,10 @@ static int fetch_small(DlItem *d, char *why, size_t wn) {
       fprintf(stderr, "download: piece %d: %s\n", d->piece, got ? av_err2str(got) : "empty");
       r = !got || http_error(got) || got == AVERROR_INVALIDDATA ? R_SERVER : R_NET; break;
     }
+    // Asked for one after the end, the server gives the film's last seconds once more. (Only the first after a break isn't checked)
+    double at = piece_start(b, got);
+    if (d->piece >= s.listed && at >= 0 && at <= last + 1) { fprintf(stderr, "download: the film ends at piece %d of %d\n", d->piece, s.n); break; }
+    last = at;
     if (!put(fd, b, got)) { r = no_card(why, wn); break; }
     d->done += got; d->piece++;
     // The size so far, and the rest like that; the first minutes (titles, a dark opening) don't decide it alone

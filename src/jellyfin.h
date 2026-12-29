@@ -77,7 +77,7 @@ struct AVIOInterruptCB;
 int jf_file(const char *item_id, JfFile *out, const struct AVIOInterruptCB *cb);
 // The same film made small by the server while it's fetched (H.264 up to 720p, stereo, 2 Mbit/s): n pieces of a few
 // seconds, that put after each other are one .ts file. JF_FILE_OK, or as jf_file (CONVERT: the server won't).
-typedef struct { char session[80], **piece; int n; } JfSmall;   // piece: whole addresses
+typedef struct { char session[80], **piece; int n, listed; } JfSmall;   // piece: whole addresses; listed: how many the server knows of itself
 int jf_small_open(const char *item_id, int audio, JfSmall *s, JfFile *subs, const struct AVIOInterruptCB *cb);
 void jf_small_close(JfSmall *s);      // the server stops converting
 // How far a downloaded film was watched (seconds, -1: seen), told to the server unless it knows of further: the Brick's clock

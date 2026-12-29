@@ -51,6 +51,10 @@ per cent of the one coming in, and how many are left. R2 on a file in `Videos/Do
 - **Original:** `/Videos/{id}/stream?static=true` with `Range`, so it goes on where it broke off.
 - **Small:** the HLS stream Kino already asks for, one segment at a time, added to one `.ts` file. Only
   whole segments are written, and the list knows how many, so it goes on from there with a new converter. (Our FFmpeg has no muxers, so no MKV.)
+  At 23.976 fps Jellyfin's playlist counts 3.003 s a segment, its converter makes them 3.000 s. Asked as listed, a converter that
+  starts later in the film skips some (1.9 s after half an hour) and the film's last seconds never come. So Kino puts the real start
+  in each address (`runtimeTicks`), and asks for the segments that aren't listed. Past the end the server sends the last seconds
+  once more: a segment that isn't later than the one before ends the film.
 - Written as `name.part`, flushed regularly, renamed when complete and the length is right.
 - `jf_playback` keeps the session, sound tracks and subtitles in globals. Downloads need their own, or starting a film
   would stop the download's converter. This has to be split first.
