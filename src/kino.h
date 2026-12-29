@@ -67,7 +67,7 @@ typedef struct {
   int autonext;                              // play the next episode when one ends (after a countdown)
   int dim;                                   // DIM_*: darker than the screen's lowest brightness (START)
   int hidden;                                // list files and folders whose names start with a dot
-  int recent;                                // how many last played films Videos begins with, 0: none
+  int recent;                                // how many films "Recently played" lists, 0: no such row
 } Settings;
 #define RECENT_MAX 10
 enum { DIM_OFF, DIM_LOW, DIM_MEDIUM, DIM_HIGH, NDIM };
