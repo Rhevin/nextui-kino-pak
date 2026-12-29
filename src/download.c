@@ -20,7 +20,8 @@
 #define KEEP_FREE (500LL << 20)   // always left on the card
 #define BLOCK (256 << 10)
 
-typedef struct { DlItem d; int tries; Uint32 retry_at; int64_t safe; int safe_piece; } Ent;   // safe: of done and piece, what the card has for certain
+typedef struct { DlItem d; int tries; Uint32 retry_at; int64_t safe; int safe_piece; double sent, pos; } Ent;   // safe: of done and piece, what the card has for certain
+// sent, pos: how far it's watched (seconds, -1 seen, 0 not), as last told to the server and as it is now in resume.txt
 static Ent *ents; static int nents, cap;
 static SDL_mutex *mx; static SDL_cond *cv; static SDL_Thread *th;
 static volatile int quitting, holding, cancel;   // cancel: the one coming in is to be deleted
@@ -29,19 +30,21 @@ static volatile unsigned changes;
 static volatile double speed[2];   // bytes a second; [1] small: of `most`, so it's the film's length that counts
 
 static Ent *find(const char *id) { for (int i = 0; i < nents; i++) if (!strcmp(ents[i].d.id, id)) return &ents[i]; return NULL; }
+static void drop(Ent *e) { nents--; memmove(e, e + 1, (size_t)(ents + nents - e) * sizeof *e); }   // under mx
+static int here(const Ent *e) { return e->d.state != DL_GONE && e->d.state != DL_OWED; }
 static void part_of(const DlItem *d, char *out, size_t n) { snprintf(out, n, "%s.part", d->path); }
 static int64_t file_size(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode) ? (int64_t)st.st_size : -1; }
 
 // --- the list: "state<TAB>size<TAB>done<TAB>id<TAB>series id<TAB>path<TAB>title<TAB>why<TAB>small|orig<TAB>piece<TAB>
-// pieces<TAB>most<TAB>audio" (state: wait, done, failed, gone)
+// pieces<TAB>most<TAB>audio<TAB>sent" (state: wait, done, failed, gone, owed)
 static void list_save(void) {   // under mx
   char tmp[1110]; snprintf(tmp, sizeof tmp, "%s.tmp", list_path);
   FILE *f = fopen(tmp, "w"); if (!f) return;
   for (int i = 0; i < nents; i++) {
     DlItem *d = &ents[i].d;
-    fprintf(f, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%lld\t%d\n", d->state == DL_DONE ? "done" : d->state == DL_FAILED ? "failed" : d->state == DL_GONE ? "gone" : "wait",
+    fprintf(f, "%s\t%lld\t%lld\t%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%lld\t%d\t%.1f\n", d->state == DL_DONE ? "done" : d->state == DL_FAILED ? "failed" : d->state == DL_GONE ? "gone" : d->state == DL_OWED ? "owed" : "wait",
             (long long)d->size, (long long)ents[i].safe, d->id, d->series_id, d->path, d->title, d->why, d->small ? "small" : "orig", ents[i].safe_piece,
-            d->pieces, (long long)d->most, d->audio);
+            d->pieces, (long long)d->most, d->audio, ents[i].sent);
   }
   fflush(f); fsync(fileno(f));
   int bad = ferror(f);
@@ -58,23 +61,23 @@ static void list_load(void) {
   char line[1600];
   while (fgets(line, sizeof line, f)) {
     line[strcspn(line, "\r\n")] = 0;
-    char *v[13], *p = line; int n = 0;
-    while (n < 13 && p) v[n++] = strsep(&p, "\t");
+    char *v[14], *p = line; int n = 0;
+    while (n < 14 && p) v[n++] = strsep(&p, "\t");
     if (n < 8 || !*v[3] || *v[5] != '/') continue;
     DlItem d = { 0 };
-    d.state = !strcmp(v[0], "done") ? DL_DONE : !strcmp(v[0], "failed") ? DL_FAILED : !strcmp(v[0], "gone") ? DL_GONE : DL_WAIT;
+    d.state = !strcmp(v[0], "done") ? DL_DONE : !strcmp(v[0], "failed") ? DL_FAILED : !strcmp(v[0], "gone") ? DL_GONE : !strcmp(v[0], "owed") ? DL_OWED : DL_WAIT;
     d.size = atoll(v[1]); d.done = atoll(v[2]);
     snprintf(d.id, sizeof d.id, "%s", v[3]); snprintf(d.series_id, sizeof d.series_id, "%s", v[4]);
     snprintf(d.path, sizeof d.path, "%s", v[5]); snprintf(d.title, sizeof d.title, "%s", v[6]); snprintf(d.why, sizeof d.why, "%s", v[7]);
-    if (n == 13) { d.small = !strcmp(v[8], "small"); d.piece = atoi(v[9]); d.pieces = atoi(v[10]); d.most = atoll(v[11]); d.audio = atoi(v[12]); }
-    if (d.state == DL_DONE && file_size(d.path) < 0) continue;   // deleted on a computer
-    if (d.state != DL_DONE) {
+    if (n >= 13) { d.small = !strcmp(v[8], "small"); d.piece = atoi(v[9]); d.pieces = atoi(v[10]); d.most = atoll(v[11]); d.audio = atoi(v[12]); }
+    if (d.state == DL_DONE && file_size(d.path) < 0) d.state = DL_OWED;   // deleted on a computer: dl_positions sees if that's all
+    if (d.state != DL_DONE && d.state != DL_OWED) {
       char part[910]; part_of(&d, part, sizeof part);
       int64_t have = file_size(part);
       if (have < d.done) d.done = have > 0 && !d.small ? have : 0;   // small: only whole pieces, and where they end isn't known
       if (!d.done) d.piece = 0;
     }
-    Ent *e = ent_new(); e->d = d; e->safe = d.done; e->safe_piece = d.piece;
+    Ent *e = ent_new(); e->d = d; e->safe = d.done; e->safe_piece = d.piece; e->sent = e->pos = n == 14 ? atof(v[13]) : 0;
   }
   fclose(f);
 }
@@ -189,6 +192,32 @@ static void small_files(const DlItem *d, const JfFile *f, int last) {
   }
 }
 
+// --- how far they're watched, for the server -------------------------------------------------------------------------------
+static volatile int pos_new; static Uint32 pos_at, pos_by, quit_by;   // pos_new: something to send, from pos_at on
+static int pos_late(void *u) { (void)u; return (Sint32)(SDL_GetTicks() - (quitting ? quit_by : pos_by)) > 0; }   // quitting: a moment for all of them
+static void send_positions(void) {   // on the thread, not under mx; also between two blocks of a download
+  static const AVIOInterruptCB late = { pos_late, NULL };
+  if (!pos_new || (pos_at && !quitting && (Sint32)(SDL_GetTicks() - pos_at) < 0) || wifi_state() == WIFI_OFF || !jf_logged_in()) return;
+  for (;;) {
+    if (quitting ? pos_late(NULL) : holding) return;   // holding: a film waits for the Wi-Fi
+    pos_by = SDL_GetTicks() + 8000;
+    char id[40] = ""; double pos = 0;
+    SDL_LockMutex(mx);
+    for (int i = 0; i < nents && !*id; i++) if ((ents[i].d.state == DL_DONE || ents[i].d.state == DL_OWED) && ents[i].pos != ents[i].sent) { snprintf(id, sizeof id, "%s", ents[i].d.id); pos = ents[i].pos; }
+    if (!*id) pos_new = 0;
+    SDL_UnlockMutex(mx);
+    if (!*id) return;
+    if (pos && !jf_tell_pos(id, pos, &late)) {
+      pos_at = SDL_GetTicks() + 60000; if (!pos_at) pos_at = 1;
+      return;
+    }
+    SDL_LockMutex(mx);
+    Ent *e = find(id); if (e) { e->sent = pos; if (e->d.state == DL_OWED && e->pos == pos) drop(e); list_save(); }
+    SDL_UnlockMutex(mx);
+    fprintf(stderr, "download: %.8s watched to %.0f s: the server knows\n", id, pos);
+  }
+}
+
 static int64_t room(const char *dir) { struct statfs s; return statfs(dir, &s) ? -1 : (int64_t)s.f_bavail * s.f_bsize; }
 static void progress(const DlItem *d, int synced) {
   SDL_LockMutex(mx);
@@ -198,6 +227,7 @@ static void progress(const DlItem *d, int synced) {
     if (synced) { e->safe = d->done; e->safe_piece = d->piece; list_save(); }
   }
   SDL_UnlockMutex(mx);
+  if (!quitting && !holding) send_positions();
 }
 
 static void measured(int small, double now) { speed[small] = speed[small] > 0 ? speed[small] * .7 + now * .3 : now; }
@@ -356,13 +386,18 @@ static int worker(void *u) {
       DlItem d = ents[gone].d;
       SDL_UnlockMutex(mx); delete_files(&d); SDL_LockMutex(mx);
       Ent *e = find(d.id);
-      if (e) { nents--; memmove(e, e + 1, (size_t)(ents + nents - e) * sizeof *e); }
+      if (e && e->pos != e->sent) { e->d.state = DL_OWED; e->d.done = e->safe = 0; }
+      else if (e) drop(e);
       list_save(); changes++;
       continue;
     }
     int off = wifi_state() == WIFI_OFF;
-    if (was_off && !off) for (int i = 0; i < nents; i++) ents[i].tries = 0, ents[i].retry_at = 0;   // back: at once
+    if (was_off && !off) for (int i = 0; i < nents; i++) ents[i].tries = 0, ents[i].retry_at = 0, pos_at = 0;   // back: at once
     was_off = off;
+    if (pos_new && !off && !holding && (!pos_at || (Sint32)(now - pos_at) >= 0)) {
+      SDL_UnlockMutex(mx); send_positions(); SDL_LockMutex(mx);
+      if (quitting || holding) continue;
+    }
     for (int i = 0; i < nents && next < 0; i++)
       if (ents[i].d.state == DL_WAIT && (!ents[i].retry_at || (Sint32)(now - ents[i].retry_at) >= 0)) next = i;
     if (next < 0 || off || holding || !jf_logged_in()) { SDL_CondWaitTimeout(cv, mx, 500); continue; }
@@ -389,6 +424,7 @@ static int worker(void *u) {
     list_save();
   }
   SDL_UnlockMutex(mx);
+  send_positions();   // Kino is closed right after a film: a moment to tell it, else the next time
   return 0;
 }
 
@@ -402,7 +438,7 @@ void dl_start(const char *user_dir, const char *videos_dir) {
 }
 void dl_stop(void) {
   if (!th) return;
-  SDL_LockMutex(mx); quitting = 1; SDL_CondSignal(cv); SDL_UnlockMutex(mx);
+  SDL_LockMutex(mx); quit_by = SDL_GetTicks() + 3000; quitting = 1; SDL_CondSignal(cv); SDL_UnlockMutex(mx);
   SDL_WaitThread(th, NULL); th = NULL;
 }
 void dl_hold(int on) {
@@ -412,7 +448,7 @@ void dl_hold(int on) {
 int dl_get(const char *id, DlItem *out) {
   if (!th || !*id) return DL_NONE;
   SDL_LockMutex(mx);
-  Ent *e = find(id); int s = e && e->d.state != DL_GONE ? e->d.state : DL_NONE;
+  Ent *e = find(id); int s = e && here(e) ? e->d.state : DL_NONE;
   if (s && out) *out = e->d;
   SDL_UnlockMutex(mx);
   return s;
@@ -422,14 +458,16 @@ int dl_get_path(const char *path, DlItem *out) {
   int s = DL_NONE;
   SDL_LockMutex(mx);
   for (int i = 0; i < nents && !s; i++)
-    if (ents[i].d.state != DL_GONE && !strcmp(ents[i].d.path, path)) { s = ents[i].d.state; if (out) *out = ents[i].d; }
+    if (here(&ents[i]) && !strcmp(ents[i].d.path, path)) { s = ents[i].d.state; if (out) *out = ents[i].d; }
   SDL_UnlockMutex(mx);
   return s;
 }
 int dl_add(const JfItem *it, const JfFile *f, int small) {
   if (!th) return 0;
   SDL_LockMutex(mx);
-  int ok = !find(it->id);   // still being deleted: not yet
+  Ent *old = find(it->id);
+  if (old && old->d.state == DL_OWED) { drop(old); old = NULL; }   // back again: resume.txt still has its place
+  int ok = !old;   // still being deleted: not yet
   if (ok) {
     DlItem d = { .state = DL_WAIT, .size = small ? f->small : f->size, .small = small, .most = small ? f->small : 0, .audio = small ? f->audio : -1 };
     snprintf(d.id, sizeof d.id, "%s", it->id);
@@ -492,6 +530,20 @@ int dl_fits(int64_t size, char *why, size_t n) {
   int64_t left = dl_free();
   if (left >= 0 && left < size + KEEP_FREE) { snprintf(why, n, "Not enough room on the card."); return 0; }
   return 1;
+}
+void dl_positions(void) {   // on Kino's own thread: resume.txt is its
+  if (!th) return;
+  SDL_LockMutex(mx);
+  for (int i = nents - 1; i >= 0; i--) {
+    double pos = 0;
+    if (ents[i].d.state != DL_DONE && ents[i].d.state != DL_OWED) continue;
+    int s = store_resume(ents[i].d.path, &pos, NULL);
+    ents[i].pos = s == RES_SEEN ? -1 : s == RES_PARTIAL ? (int)pos : 0;
+    if (ents[i].pos != ents[i].sent) { pos_new = 1; pos_at = 0; }
+    else if (ents[i].d.state == DL_OWED) drop(&ents[i]);
+  }
+  if (pos_new) SDL_CondSignal(cv);
+  SDL_UnlockMutex(mx);
 }
 unsigned dl_changes(void) { return changes; }
 const char *dl_folder(void) { return folder; }

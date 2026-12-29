@@ -1,6 +1,7 @@
 # Jellyfin downloads: plan
 
-2026-12-28. Steps 0 to 2 are built: films and episodes, as the original file or made small by the server.
+2026-12-29. Steps 0 to 3 are built: films and episodes, as the original file or made small by the server, and how far they're
+watched goes back to Jellyfin.
 
 ## The idea
 
@@ -53,8 +54,12 @@ per cent of the one coming in, and how many are left. R2 on a file in `Videos/Do
 - Written as `name.part`, flushed regularly, renamed when complete and the length is right.
 - `jf_playback` keeps the session, sound tracks and subtitles in globals. Downloads need their own, or starting a film
   would stop the download's converter. This has to be split first.
-- **Watched and position:** `resume.txt` stays the truth offline. When the server answers again, positions that changed
-  are sent, and only when they're further than the server's (the Brick's clock can be unset, so "newest wins" won't do).
+- **Watched and position:** `resume.txt` stays the truth offline. The download list keeps the last place told to the
+  server; what differs from `resume.txt` is sent, by the download thread, also in the middle of a download but not while a
+  film streams. Only when it's further than the server's (the Brick's clock can be unset, so "newest wins" won't do), and
+  seen is furthest: watching a film again doesn't move it on the server. It doesn't matter where the film was started.
+- Closing Kino waits at most 3 s for the server; what wasn't sent goes the next time. A film deleted before its place was
+  sent stays in the list as `owed` (not shown) until it is.
 
 ## What can go wrong
 
@@ -76,7 +81,7 @@ Each step works on its own and is tested on the Brick and the RG35XX H before th
    file seeks and scrubs well. If it doesn't, Small needs FFmpeg's MKV muxer.
 1. *(done)* **One film or episode, original size.** Queue, resume after a break, marks, delete, cover and subtitles.
 2. *(done)* **Small size**, converted by the server.
-3. **Positions and watched** back to Jellyfin.
+3. *(done)* **Positions and watched** back to Jellyfin.
 4. **Whole seasons**, R2 on a season.
 5. **Later, maybe:** keep the next 3 episodes ready and delete the seen ones.
 

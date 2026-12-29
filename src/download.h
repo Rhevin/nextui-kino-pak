@@ -5,7 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { DL_NONE, DL_WAIT, DL_RUN, DL_DONE, DL_FAILED, DL_GONE };   // DL_GONE: asked to be deleted, the thread does it
+enum { DL_NONE, DL_WAIT, DL_RUN, DL_DONE, DL_FAILED, DL_GONE, DL_OWED };   // DL_GONE: asked to be deleted, the thread does it
+// DL_OWED: its file is gone, but the server hasn't heard how far it was watched. Neither is a download for the rest of Kino
 typedef struct {
   char id[40], series_id[40];
   char path[900], title[256];   // the finished film; while it's coming in: path + ".part"
@@ -32,3 +33,4 @@ int64_t dl_free(void);                           // room on the card, less what 
 int dl_fits(int64_t size, char *why, size_t n);  // 0: why not
 unsigned dl_changes(void);                       // counts up when a file came or went: a folder on screen is listed again
 const char *dl_folder(void);
+void dl_positions(void);                         // after a film, and at the start: places in resume.txt the server hasn't heard of are sent

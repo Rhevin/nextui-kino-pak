@@ -676,7 +676,31 @@ static int report_thread(void *u) {
   return 0;
 }
 
-// The same, done before returning: quitting Kino, where a report on its own thread would die with the program
+int jf_tell_pos(const char *item_id, double pos, const AVIOInterruptCB *cb) {
+  char p[200], body[200]; int err = 0;
+  use_cb(cb);
+  snprintf(p, sizeof p, "/Users/%s/Items/%s", user_id, item_id);
+  cJSON *j = http_json("GET", p, NULL, &err);
+  if (!j) return err == AVERROR_HTTP_NOT_FOUND || err == AVERROR_HTTP_BAD_REQUEST || err == AVERROR_HTTP_FORBIDDEN;   // the rest needn't wait for it
+  const cJSON *ud = cJSON_GetObjectItemCaseSensitive(j, "UserData");
+  int further = !ud || jbool(ud, "Played") || (pos >= 0 && jnum(ud, "PlaybackPositionTicks") / 1e7 >= pos);
+  cJSON_Delete(j);
+  if (further) return 1;
+  char *b;
+  if (pos < 0) {
+    snprintf(p, sizeof p, "/Users/%s/PlayedItems/%s", user_id, item_id);
+    b = http("POST", p, NULL, NULL);
+  } else {   // as if played just now: that also puts it first in "Continue watching"
+    snprintf(body, sizeof body, "{\"ItemId\":\"%s\",\"MediaSourceId\":\"%s\",\"PositionTicks\":%lld}", item_id, item_id, (long long)(pos * 1e7));
+    b = http("POST", "/Sessions/Playing", body, NULL);
+    if (b) { free(b); b = http("POST", "/Sessions/Playing/Stopped", body, NULL); }
+  }
+  int ok = b != NULL;
+  free(b);
+  return ok;
+}
+
+// jf_report, done before returning: quitting Kino, where a report on its own thread would die with the program
 void jf_report_now(int what, const char *item_id, double pos) {
   if (!jf_logged_in() || what < 0 || what > 2) return;
   Report *r = calloc(1, sizeof *r);

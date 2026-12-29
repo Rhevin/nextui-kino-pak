@@ -734,7 +734,6 @@ static int play_download(const JfItem *it, int from_start) {   // it's on the ca
   preview_source(playing, NULL);
   opening = 1; screen = SCR_PLAY; on_bar = 0;
   overlay_until = SDL_GetTicks() + DOT_AUTOHIDE_MS; last_save = SDL_GetTicks();
-  if (wifi_state() != WIFI_OFF) jf_report(0, it->id, from_start ? 0 : pos, 0);
   return 1;
 }
 static void play_jf(const JfItem *it, int from_start) {   // first ask the server how, on the worker
@@ -784,7 +783,7 @@ static void stop(int ended) {
   if (jf_playing || dl_playing) {
     double pos = ended ? playing_jf.runtime : player_pos();
     if (dl_playing) { if (ended) { store_set_resume(playing, -1, 0); store_save(); } else save_position(); }
-    if (!dl_playing || wifi_state() != WIFI_OFF) jf_report(2, playing_jf.id, pos, 0);
+    if (dl_playing) dl_positions(); else jf_report(2, playing_jf.id, pos, 0);
     player_close();   // also when ended: X at the credits comes here with the film still open (does nothing if it isn't)
     for (int i = 0; i < nall && jf_mode; i++)   // the whole level too (the grid's view is made from it)
       if (!strcmp(jall[i].id, playing_jf.id)) {
@@ -811,6 +810,7 @@ static void stop(int ended) {
     if (store_resume(playing, NULL, NULL) == RES_PARTIAL) show_toast("Saved where you stopped");
     player_close();
   }
+  dl_positions();   // it may be a download
   screen = SCR_BROWSE;
   int changed = in_recent || !strcmp(cwd, home);   // the last played films, or their row
   if (in_recent && ended) leave_recent();
@@ -2076,9 +2076,9 @@ static void change_option(int dir) {
 // before), since a player still streaming asks for the next piece and the server starts a new converter for it.
 static double jf_pos_at_quit = -1;   // MENU: where the film was when it closed
 static void quit_jellyfin(double pos) {
-  if (!jf_playing && !dl_playing) return;
+  if (!jf_playing) return;   // a download's place: dl_positions
   if (wifi_state() != WIFI_OFF) jf_report_now(2, playing_jf.id, pos);
-  jf_playing = dl_playing = 0;
+  jf_playing = 0;
   wifi_power_save(1);
 }
 
@@ -2091,7 +2091,7 @@ static void on_button(int b) {
     return;
   }
   if (b == BTN_MENU) {
-    if (jf_playing || dl_playing) jf_pos_at_quit = player_pos();
+    if (jf_playing) jf_pos_at_quit = player_pos();
     if (player_active()) { save_position(); player_close(); }   // Jellyfin's stop report: at the end of main
     running = 0; return;
   }
@@ -2543,7 +2543,7 @@ int main(int argc, char **argv) {
   snprintf(p, sizeof p, "%s/cache", user);
   media_start(p);
   preview_start();
-  if (!shots_dir) dl_start(user, home);
+  if (!shots_dir) { dl_start(user, home); dl_positions(); }
 
   shots_mode = shots_dir != NULL;
   dot_set_still(dot, shots_mode);   // screenshots: everything drawn where it ends up (Dot, Motion)
@@ -2657,6 +2657,7 @@ int main(int argc, char **argv) {
   double quit_pos = jf_pos_at_quit >= 0 ? jf_pos_at_quit : player_pos();
   if (player_active()) { save_position(); player_close(); }
   store_save();
+  dl_positions();
   dl_stop();
   preview_stop();
   media_stop();

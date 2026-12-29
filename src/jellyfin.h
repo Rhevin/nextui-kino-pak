@@ -80,4 +80,7 @@ int jf_file(const char *item_id, JfFile *out, const struct AVIOInterruptCB *cb);
 typedef struct { char session[80], **piece; int n; } JfSmall;   // piece: whole addresses
 int jf_small_open(const char *item_id, int audio, JfSmall *s, JfFile *subs, const struct AVIOInterruptCB *cb);
 void jf_small_close(JfSmall *s);      // the server stops converting
+// How far a downloaded film was watched (seconds, -1: seen), told to the server unless it knows of further: the Brick's clock
+// can be unset, so which is newest can't be known. 1 done with it (also when the server was further, or lost the film), 0 no answer.
+int jf_tell_pos(const char *item_id, double pos, const struct AVIOInterruptCB *cb);
 void jf_cover_url(const char *item_id, char *out, size_t n);   // a 2:3 cover to keep next to the file
