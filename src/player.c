@@ -399,7 +399,8 @@ void player_add_sub(const char *url, const char *title, const char *lang) {
 }
 
 void player_open(const char *path, double start) {
-  char opt[64]; snprintf(opt, sizeof opt, "start=%.1f,pause=no", start > 0 ? start : 0);
+  // From the card: with its read-ahead full, mpv would wake for every packet to top it up. It refills at 60 s left instead.
+  char opt[96]; snprintf(opt, sizeof opt, "start=%.1f,pause=no%s", start > 0 ? start : 0, strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60");
   player_apply_settings();
   if (loaded && !stopping) replaced++;   // the open one ends with STOP first (after a stop, that end is the stop's)
   const char *v[] = { "loadfile", path, "replace", "-1", opt, NULL };   // -1: the playlist index, mpv 0.38 and later
