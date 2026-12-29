@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <signal.h>
@@ -29,7 +30,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_LEFT = SDL_CONTROLLER_BUTTON_DPAD_LEFT, BTN_RIGHT = SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT };
-enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
+enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SOUND, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
        O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
@@ -67,6 +68,7 @@ static int notice_icon, notice_at_n, notice_n;
 static Uint32 notice_at;
 static Uint32 level_at; static int level, level_light;   // the volume (0-20) or brightness (0-10) bar: since when (0: not shown)
 static int opening;        // a film asked for and not playing yet: the busy card says STARTING
+static int headphones;     // or Bluetooth or USB sound: not the speaker (H700)
 static int sound_change;   // the sound track is being changed (asking the server for the stream again)
 static int lost_tries; static Uint32 retry_at;   // a Jellyfin stream that broke off: opened again from where it was
 // The network during this Jellyfin film: stalls (stops to buffer once playing), Wi-Fi drops since it started, and
@@ -978,6 +980,31 @@ static void grid_cell(void *ud, int i, int x, int y, int focus) {
 }
 
 static int amb_on;   // the grid has its picture background (light header, night dock)
+// Wi-Fi at the right of a list's header, before its count; nothing when not connected. The outer arcs are dim when it's
+// weak. WIFI_ROOM: spaces in front of the count, where it goes.
+#define WIFI_ON (wifi_state() == WIFI_OK || wifi_state() == WIFI_WEAK)
+#define WIFI_ROOM (WIFI_ON ? "   " : "")
+static void draw_wifi(const char *count) {
+  enum { S = 34 };
+  static SDL_Texture *t[2];
+  int weak = wifi_state() == WIFI_WEAK;
+  if (!WIFI_ON) return;
+  if (!t[weak]) {
+    static Uint32 px[S * S];
+    for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+      float dx = x + .5f - S / 2.f, dy = S - 6 - (y + .5f), d = sqrtf(dx * dx + dy * dy), a = fmaxf(0, fminf(1, 4 - d));   // the dot
+      for (int i = 1; i <= 3 && dy > fabsf(dx) * .85f; i++) a = fmaxf(a, fmaxf(0, fminf(1, 2.3f - fabsf(d - 8 * i))) * (weak && i > 1 ? .35f : 1));
+      px[y * S + x] = (Uint32)(a * 255) << 24 | 0xffffff;
+    }
+    t[weak] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, S, S);
+    if (!t[weak]) return;
+    SDL_UpdateTexture(t[weak], NULL, px, S * 4);
+    SDL_SetTextureBlendMode(t[weak], SDL_BLENDMODE_BLEND);
+    SDL_SetTextureColorMod(t[weak], DOT_ON_GROUND >> 16 & 255, DOT_ON_GROUND >> 8 & 255, DOT_ON_GROUND & 255);
+  }
+  SDL_RenderCopy(ren, t[weak], NULL, &(SDL_Rect){ RIGHT - dot_text_w(dot, DOT_LABEL_T, count), 28, S, S });
+}
+
 static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the header
   char label[96], lab[64], name[256];
   int folder, resumable = 0;
@@ -1002,7 +1029,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
       resumable = store_resume(p, NULL, NULL) == RES_PARTIAL;
     }
   }
-  snprintf(label, sizeof label, "%s%s%d / %d", lab, *lab ? " · " : "", cursor + 1, nitems);
+  snprintf(label, sizeof label, "%s%s%s%d / %d", WIFI_ROOM, lab, *lab ? " · " : "", cursor + 1, nitems);
   int lw = dot_text_w(dot, DOT_LABEL_T, label);
   // The covers move the Dot way (dot_grid): the rows slide, the focus ring slides, the next row peeks out.
   static DotGrid dg;
@@ -1011,6 +1038,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
   dot_grid(dot, &dg, (int)key, nitems, GCOLS, GROWS, top, cursor, 40, 96, GPW, GPH, 16, DOT_PEEK_BELOW | DOT_PEEK_ABOVE, grid_cell, NULL);
   title_scroll(DOT_TITLE, name, 40, 22, DOT_ON_GROUND, CW - lw - 40);   // over the row before, peeking out
   dot_text(dot, DOT_LABEL_T, label, RIGHT, 30, DOT_ON_GROUND, DOT_RIGHT, 0);
+  draw_wifi(label);
   DotHint h[4]; int n = 0;
   if (folder) h[n++] = (DotHint){ "A", "Open" };
   else h[n++] = (DotHint){ "A", resumable ? "Resume" : "Play" };
@@ -1184,8 +1212,8 @@ static void draw_browse(void) {
   for (int i = np > 2 ? np - 2 : 0; i < np; i++) {
     size_t l = strlen(crumb); snprintf(crumb + l, sizeof crumb - l, " / %s", part[i]);
   }
-  if (nitems > ROWS) snprintf(count, sizeof count, "%d–%d of %d", top + 1, top + ROWS < nitems ? top + ROWS : nitems, nitems);
-  else snprintf(count, sizeof count, nitems == 1 ? "1 item" : "%d items", nitems);
+  if (nitems > ROWS) snprintf(count, sizeof count, "%s%d–%d of %d", WIFI_ROOM, top + 1, top + ROWS < nitems ? top + ROWS : nitems, nitems);
+  else snprintf(count, sizeof count, nitems == 1 ? "%s1 item" : "%s%d items", WIFI_ROOM, nitems);
   draw_detail();
   // The rows move the Dot way (dot_list): they slide when the list scrolls, the paper slides to the focused row, and
   // the next row's top peeks out under the last when there's more.
@@ -1196,6 +1224,7 @@ static void draw_browse(void) {
   for (const char *c = jf_mode ? jstack[jf_depth].name : cwd; *c; c++) key = key * 33u + (unsigned char)*c;
   dot_list(dot, &dl, (int)key, nitems, ROWS, top, cursor, 476, 484 + DW, DOT_PEEK_BELOW | DOT_PEEK_ABOVE, browse_row, &mixed);
   dot_header(dot, crumb, count);   // over the row before, peeking out under it
+  draw_wifi(count);
   DotHint h[4]; int n = 0;
   if (jf_mode) {
     if (nitems && !jf_loading) {
@@ -1514,11 +1543,13 @@ static void draw_options(void) {
     for (char *q = fname; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
     dot_opt(dot, x, y + 3 * P, cw, "Filter", fname, f[O_FILTER]);
   } else if (tab == 1) {   // sound: the track now, and the languages Kino picks it by (as for subtitles)
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(3 * P - 8) - 46, NULL);
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(4 * P - 8) - 46, NULL);
     const char *a1 = lang_label(settings.aprefer1), *a2 = lang_label(settings.aprefer2);
     dot_opt(dot, x, y, cw, "Track", audio_label(), f[O_ATRACK] | (audio_count() > 1 ? 0 : DOT_OFF));
     dot_opt(dot, x, y + P, cw, "Prefer", a1 ? a1 : "FILM'S OWN", f[O_APREFER]);
     dot_opt(dot, x, y + 2 * P, cw, "Then", a2 ? a2 : "NONE", f[O_APREFER2] | (*settings.aprefer1 ? 0 : DOT_OFF));
+    static const char *SOUNDS[NSOUND] = { "BALANCED", "MOVIE", "ANIME" };
+    dot_opt(dot, x, y + 3 * P, cw, "Speaker sound", headphones ? "OFF · HEADPHONES" : SOUNDS[settings.sound], f[O_SOUND] | (headphones ? DOT_OFF : 0));
   } else if (tab == 2) {
     y = dot_panel(dot, 40, 108, CW, dot_panel_h(4 * P - 8) - 46, NULL);
     // Show and size in one row: OFF, S, M, L, XL (A: on/off, keeping the size; SELECT while playing does the same)
@@ -1792,6 +1823,8 @@ static void change_option(int dir) {
       if (!*p1 && *p2) { snprintf(p1, 4, "%s", p2); p2[0] = 0; }
       break;
     }
+    case O_SOUND: if (headphones) return;   // its row says so
+      settings.sound = (settings.sound + NSOUND + dir) % NSOUND; break;
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
     case O_RECENT:
@@ -2158,6 +2191,7 @@ static double cpu_seconds(void) {
 static int nextui_volume(int *light) {
   enum { VERSION, BRIGHTNESS, HEADPHONES = 3, SPEAKER, JACK = 10, SINK, INTS };
   *light = -1;
+  headphones = jack_in();
   static const volatile int *set; static int tried;
   if (!tried) {
     tried = 1;
@@ -2172,6 +2206,7 @@ static int nextui_volume(int *light) {
   }
   if (!set || set[VERSION] < 1 || set[VERSION] > 2) return -1;   // 2: pvaibhav's fork, same layout
   *light = set[BRIGHTNESS];
+  if (set[JACK] || set[SINK]) headphones = 1;
   int v = set[JACK] || set[SINK] ? set[HEADPHONES] : set[SPEAKER];
   return v >= 0 && v <= 20 ? v : -1;
 }
@@ -2238,6 +2273,8 @@ static int wait_event(SDL_Event *e, int ms) {
 static int bench(const char *file, double secs) {
   const char *flt = getenv("KINO_FILTER");   // measure a filter: KINO_FILTER=2 kino --bench ...
   if (flt) { settings.filter = atoi(flt) % NFILTER; player_apply_settings(); }
+  const char *snd = getenv("KINO_SOUND");   // the same for the speaker sound
+  if (snd) { settings.sound = atoi(snd) % NSOUND; player_apply_settings(); }
   char url[1400];
   if (!strncmp(file, "jf:", 3)) {   // jf:<item id>: as the app plays it (KINO_USER = folder with jellyfin.txt)
     const char *u = getenv("KINO_USER");
@@ -2408,6 +2445,11 @@ int main(int argc, char **argv) {
         lid_at = SDL_GetTicks();
       }
       volume_watch();
+      static int phones_were = -1;
+      if (headphones != phones_were) {
+        if (phones_were >= 0) show_notice(DOT_I_NOTE, "SOUND", headphones ? "Headphones" : "Speaker", 0, 0);
+        phones_were = headphones; player_speaker(!headphones);
+      }
       int fresh = player_active() && player_frame();
       if (screen == SCR_PLAY && !fresh && !player_paused() && !on_bar && SDL_GetTicks() >= overlay_until + DOT_SLIDE_MS + 50 &&
           !notice_at && !level_at && !busy_shown && !picker_shown && !lost_tries && player_buffering() < 0) continue;

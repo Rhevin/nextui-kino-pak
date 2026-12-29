@@ -662,8 +662,27 @@ void player_seek(double rel) { char s[32]; snprintf(s, sizeof s, "%.1f", rel); c
 void player_seek_to(double pos) { char s[32]; snprintf(s, sizeof s, "%.1f", pos); cmd("seek", s, "absolute"); }
 Uint32 player_accent(void) { return accent; }
 
+// The sound for a small speaker: without the deepest bass (it only eats loudness), voices up, quiet and loud closer
+// together, and a limiter so nothing clips. Balanced: no filter at all. test/sound.sh runs these.
+#define SPEAKER_EQ "highpass=f=90,equalizer=f=2500:t=q:w=0.9:g=3,highshelf=f=9000:g=-2,"
+#define LIMITER ",alimiter=limit=0.89:attack=5:release=80:level=0:latency=1"
+static const char *const SOUND_AF[NSOUND] = { "",
+  "lavfi=[" SPEAKER_EQ "acompressor=threshold=-28dB:ratio=3:attack=15:release=250:knee=6:makeup=10dB" LIMITER "]",
+  "lavfi=[" SPEAKER_EQ "acompressor=threshold=-24dB:ratio=2:attack=20:release=250:knee=6:makeup=6dB" LIMITER "]" };
+static int speaker = 1;
+static void apply_sound(void) {
+  static const char *now = "";
+  const char *af = speaker ? SOUND_AF[settings.sound] : "";
+  if (af == now) return;
+  now = af;
+  setp("af", af);
+  if (active && !stopping) cmd("seek", "0", "relative+exact");   // mpv drops the sound it had ready: 0.7 s would be skipped
+}
+void player_speaker(int on) { if (on != speaker) { speaker = on; if (mpv) apply_sound(); } }
+
 void player_apply_settings(void) {
   if (!mpv) return;
+  apply_sound();
   // One FFmpeg filter graph for the picture settings and the filter. All work on the YUV planes (cheap); the CRT
   // look is a softer, smaller picture here plus scanlines that Kino draws on top.
   char g[640] = "";

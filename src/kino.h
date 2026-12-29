@@ -68,8 +68,10 @@ typedef struct {
   int dim;                                   // DIM_*: darker than the screen's lowest brightness (START)
   int hidden;                                // list files and folders whose names start with a dot
   int recent;                                // how many films "Recently played" lists, 0: no such row
+  int sound;                                 // SOUND_*: the speaker's sound (Options > Audio)
 } Settings;
 #define RECENT_MAX 10
+enum { SOUND_BALANCED, SOUND_MOVIE, SOUND_ANIME, NSOUND };
 enum { DIM_OFF, DIM_LOW, DIM_MEDIUM, DIM_HIGH, NDIM };
 extern const char *DIM_NAMES[NDIM];
 enum { SUBSIZE_S, SUBSIZE_M, SUBSIZE_L, SUBSIZE_XL, NSUBSIZE };
@@ -99,6 +101,8 @@ int lid_charging(void);
 int lid_timeout(void);                     // seconds with the lid shut before the device suspends; 0: never
 void lid_screen(int on);
 int lid_suspend(void);                     // comes back when the lid is open again; 0: it couldn't
+
+int jack_in(void);                         // jack.c: headphones in the socket (H700)
 
 // --- player.c: libmpv ---------------------------------------------------------------------------------------------
 int player_init(SDL_Renderer *r, int audio, const char *mpv_dir);   // mpv_dir: Kino.pak/mpv (fonts/: the subtitle font)
@@ -135,6 +139,7 @@ void player_pause(int on);
 void player_seek(double rel);
 void player_seek_to(double pos);
 void player_apply_settings(void);
+void player_speaker(int on);               // sound comes out of the speaker (settings.sound), or of headphones (as it is)
 const char *player_sub_label(void);        // current track: "ENGLISH", "OFF", ...
 void player_cycle_sub(int dir);            // by hand: Kino stops choosing the subtitle for this film
 const char *player_audio_label(void);      // the sound track: "NORSK · 2/3", "AUTO"

@@ -18,6 +18,8 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **SD card & cover grid:** browse folders and videos with thumbnails, runtime, codec and resume progress. Film folders display as a cover grid using local artwork (`Film.jpg`, `poster.jpg`, etc.) or extracted frames.
 - **Jellyfin:** auto-discovers your server (or asks for its address when it can't find it) and signs in with Quick Connect. Supports Continue watching, Next up, cover grids, direct play or automatic transcoding, progress sync, Up next countdown, and Skip intro/recap/credits.
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
+- **Speaker sound:** Options → Audio: `Movie` or `Anime` make voices clearer and even out quiet and loud scenes on a small speaker. `Balanced` leaves the sound alone. On the H700, headphones, Bluetooth and USB sound are always left alone, and Kino says when the sound moves between them and the speaker.
+- **Wi-Fi sign:** next to the item count in the lists while connected, with dim outer arcs when the signal is weak.
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), film brightness, contrast and deinterlacing.
 - **Night dim:** makes the screen darker than its lowest brightness, in three steps (**START**, or Options → Device).
 - **Recently played:** the last 3 films and episodes you played from `Videos`, in a list of their own under Jellyfin. Options → Device changes how many (up to 10), or turns it off.
