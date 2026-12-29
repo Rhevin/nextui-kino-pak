@@ -30,7 +30,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_LEFT = SDL_CONTROLLER_BUTTON_DPAD_LEFT, BTN_RIGHT = SDL_CONTROLLER_BUTTON_DPAD_RIGHT,
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT };
-enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
+enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SOUND, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
        O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
@@ -68,6 +68,7 @@ static int notice_icon, notice_at_n, notice_n;
 static Uint32 notice_at;
 static Uint32 level_at; static int level, level_light;   // the volume (0-20) or brightness (0-10) bar: since when (0: not shown)
 static int opening;        // a film asked for and not playing yet: the busy card says STARTING
+static int headphones;     // or Bluetooth or USB sound: not the speaker (H700)
 static int sound_change;   // the sound track is being changed (asking the server for the stream again)
 static int lost_tries; static Uint32 retry_at;   // a Jellyfin stream that broke off: opened again from where it was
 // The network during this Jellyfin film: stalls (stops to buffer once playing), Wi-Fi drops since it started, and
@@ -1542,11 +1543,13 @@ static void draw_options(void) {
     for (char *q = fname; *q; q++) if (*q >= 'a' && *q <= 'z') *q -= 32;
     dot_opt(dot, x, y + 3 * P, cw, "Filter", fname, f[O_FILTER]);
   } else if (tab == 1) {   // sound: the track now, and the languages Kino picks it by (as for subtitles)
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(3 * P - 8) - 46, NULL);
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(4 * P - 8) - 46, NULL);
     const char *a1 = lang_label(settings.aprefer1), *a2 = lang_label(settings.aprefer2);
     dot_opt(dot, x, y, cw, "Track", audio_label(), f[O_ATRACK] | (audio_count() > 1 ? 0 : DOT_OFF));
     dot_opt(dot, x, y + P, cw, "Prefer", a1 ? a1 : "FILM'S OWN", f[O_APREFER]);
     dot_opt(dot, x, y + 2 * P, cw, "Then", a2 ? a2 : "NONE", f[O_APREFER2] | (*settings.aprefer1 ? 0 : DOT_OFF));
+    static const char *SOUNDS[NSOUND] = { "BALANCED", "MOVIE", "ANIME" };
+    dot_opt(dot, x, y + 3 * P, cw, "Speaker sound", headphones ? "OFF · HEADPHONES" : SOUNDS[settings.sound], f[O_SOUND] | (headphones ? DOT_OFF : 0));
   } else if (tab == 2) {
     y = dot_panel(dot, 40, 108, CW, dot_panel_h(4 * P - 8) - 46, NULL);
     // Show and size in one row: OFF, S, M, L, XL (A: on/off, keeping the size; SELECT while playing does the same)
@@ -1820,6 +1823,8 @@ static void change_option(int dir) {
       if (!*p1 && *p2) { snprintf(p1, 4, "%s", p2); p2[0] = 0; }
       break;
     }
+    case O_SOUND: if (headphones) return;   // its row says so
+      settings.sound = (settings.sound + NSOUND + dir) % NSOUND; break;
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
     case O_RECENT:
@@ -2186,6 +2191,7 @@ static double cpu_seconds(void) {
 static int nextui_volume(int *light) {
   enum { VERSION, BRIGHTNESS, HEADPHONES = 3, SPEAKER, JACK = 10, SINK, INTS };
   *light = -1;
+  headphones = jack_in();
   static const volatile int *set; static int tried;
   if (!tried) {
     tried = 1;
@@ -2200,6 +2206,7 @@ static int nextui_volume(int *light) {
   }
   if (!set || set[VERSION] < 1 || set[VERSION] > 2) return -1;   // 2: pvaibhav's fork, same layout
   *light = set[BRIGHTNESS];
+  if (set[JACK] || set[SINK]) headphones = 1;
   int v = set[JACK] || set[SINK] ? set[HEADPHONES] : set[SPEAKER];
   return v >= 0 && v <= 20 ? v : -1;
 }
@@ -2266,6 +2273,8 @@ static int wait_event(SDL_Event *e, int ms) {
 static int bench(const char *file, double secs) {
   const char *flt = getenv("KINO_FILTER");   // measure a filter: KINO_FILTER=2 kino --bench ...
   if (flt) { settings.filter = atoi(flt) % NFILTER; player_apply_settings(); }
+  const char *snd = getenv("KINO_SOUND");   // the same for the speaker sound
+  if (snd) { settings.sound = atoi(snd) % NSOUND; player_apply_settings(); }
   char url[1400];
   if (!strncmp(file, "jf:", 3)) {   // jf:<item id>: as the app plays it (KINO_USER = folder with jellyfin.txt)
     const char *u = getenv("KINO_USER");
@@ -2436,6 +2445,11 @@ int main(int argc, char **argv) {
         lid_at = SDL_GetTicks();
       }
       volume_watch();
+      static int phones_were = -1;
+      if (headphones != phones_were) {
+        if (phones_were >= 0) show_notice(DOT_I_NOTE, "SOUND", headphones ? "Headphones" : "Speaker", 0, 0);
+        phones_were = headphones; player_speaker(!headphones);
+      }
       int fresh = player_active() && player_frame();
       if (screen == SCR_PLAY && !fresh && !player_paused() && !on_bar && SDL_GetTicks() >= overlay_until + DOT_SLIDE_MS + 50 &&
           !notice_at && !level_at && !busy_shown && !picker_shown && !lost_tries && player_buffering() < 0) continue;
