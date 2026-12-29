@@ -117,7 +117,7 @@ static void held_free(void *opaque, uint8_t *data) {
   av_free(h);
 }
 
-typedef struct { void *dec; Pool *pool; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, in_seen, hw, hh; } HwDec;   // in_seen: in, at the last picture; hw, hh: the size when the engine halves it, else 0
+typedef struct { void *dec; Pool *pool; AVBSFContext *bsf; AVRational tb; AVPacket *tmp; int failed, in, out, in_seen, waited, hw, hh; } HwDec;   // since the last picture: in_seen: in, then; waited: ms; hw, hh: the size when the engine halves it, else 0
 
 // The 1.2 engine library does HEVC only on the versions it lists (0x31010, 0x30111 and a few old ones). The H700's,
 // 0x33010, is not listed, but decodes HEVC exactly as 0x31010 does (checked frame by frame against software), so that is
@@ -319,7 +319,7 @@ static int copy_picture(HwDec *d, VideoPicture *p, AVFrame *f) {
 
 // 1: a picture in f; 0: none yet; <0: the engine failed. eos: nothing more will be sent, give out what is held back.
 static int hw_receive(HwDec *d, AVFrame *f, int eos) {
-  if (d->in - d->in_seen > 120) d->failed = 1;   // nothing out for many packets: not a stream it can do, or no longer
+  if (d->waited > 1000) d->failed = 1;   // plenty to work on, and nothing out: not a stream it can do, or no longer
   if (d->failed) return AVERROR_EXTERNAL;
   for (int tries = 0; tries < 4; tries++) {
     if (d->pool) {
@@ -330,7 +330,7 @@ static int hw_receive(HwDec *d, AVFrame *f, int eos) {
     VideoPicture *p = RequestPicture(d->dec, 0);
     if (p && !d->out) av_log(NULL, AV_LOG_INFO, "video engine: %dx%d, stride %d, offsets %d %d %d %d\n",
                              p->nWidth, p->nHeight, p->nLineStride, p->nLeftOffset, p->nTopOffset, p->nRightOffset, p->nBottomOffset);
-    if (p) d->in_seen = d->in;
+    if (p) { d->in_seen = d->in; d->waited = 0; }
     if (p && direct_picture(d, p, f)) { d->out++; return 1; }
     if (p) { int r = copy_picture(d, p, f); ReturnPicture(d->dec, p); d->out++; return r < 0 ? r : 1; }
     int r = DecodeVideoStream(d->dec, eos, 0, 0, 0);
@@ -449,6 +449,8 @@ static int cedar_receive_frame(AVCodecContext *avctx, AVFrame *frame) {
       return 0;
     }
     if (r < 0 || spins > 2000) { av_frame_unref(frame); if ((r = start_sw(avctx)) < 0) return r; return sw_receive(avctx, frame); }
+    // It works on its own time, and small packets go in faster than pictures come out: with this many in, give it time.
+    if (c->hw->in - c->hw->in_seen > 120) { usleep(2000); c->hw->waited += 2; continue; }
     if (c->eof) {   // 1.2 gives out its last pictures when told it's the end; on 1.3 (not tried there) they may be lost
       if (!v12 || ++c->drained > 20) return AVERROR_EOF;
       if (c->hw->tmp->size && submit(c->hw, c->hw->tmp) == 0) av_packet_unref(c->hw->tmp);

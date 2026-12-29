@@ -70,10 +70,11 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 | **▼** | Move down | Scrub progress bar (**A** to jump) |
 | **L1 / R1** | Page up / down | Cycle picture filter |
 | **L2 / R2** | | Cycle aspect mode |
-| **SELECT** | Sort covers | Toggle subtitles |
+| **SELECT** (short press) | Sort covers | Toggle subtitles |
 | **START** | Night dim: off, low, medium, high | The same |
 | **MENU** (short press) | Quit | Quit (saves position) |
 | **MENU + volume** | Screen brightness (NextUI) | Screen brightness (NextUI) |
+| **SELECT + volume** | Colour temperature (NextUI) | Colour temperature (NextUI) |
 | **Closing the lid** (H700) | Sleep | Pause and sleep |
 
 With the lid closed the screen goes dark at once, and the device suspends after NextUI's *Suspend timeout*. While it charges, only the screen goes dark. When you open the lid, the film is paused where it was.
