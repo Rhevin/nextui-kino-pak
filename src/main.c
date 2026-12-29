@@ -245,7 +245,7 @@ static int count_dir(const char *path) {
 
 static int file_exists(const char *p) { struct stat st; return stat(p, &st) == 0 && S_ISREG(st.st_mode); }
 
-static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
+static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3", "Show - 02" (anime; also "- 02v2")
   for (const char *p = n; *p; p++) {
     if ((*p == 's' || *p == 'S') && isdigit((unsigned char)p[1])) {
       const char *q = p + 1; while (isdigit((unsigned char)*q)) q++;
@@ -253,6 +253,11 @@ static int looks_episode(const char *n) {   // S01E02, 1x02, "Episode 3", "Ep 3"
     }
     if (isdigit((unsigned char)*p) && (p[1] == 'x' || p[1] == 'X') && isdigit((unsigned char)p[2]) && (p == n || !isalnum((unsigned char)p[-1]))) return 1;
     if (!strncasecmp(p, "episode", 7) || (!strncasecmp(p, "ep", 2) && (p[2] == ' ' || p[2] == '.') && isdigit((unsigned char)p[3]) && (p == n || !isalpha((unsigned char)p[-1])))) return 1;
+    if (!strncmp(p, " - ", 3) && isdigit((unsigned char)p[3]) && isdigit((unsigned char)p[4])) {   // not a year: 2 or 3 digits
+      const char *q = p + 5; if (isdigit((unsigned char)*q)) q++;
+      if (*q == 'v' && isdigit((unsigned char)q[1])) q += 2;
+      if (!*q || *q == '.' || !strncmp(q, " [", 2) || !strncmp(q, " (", 2) || !strncmp(q, " - ", 3) || !strncmp(q, " END", 4)) return 1;
+    }
   }
   return 0;
 }
