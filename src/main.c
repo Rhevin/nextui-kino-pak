@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <math.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <signal.h>
@@ -978,6 +979,31 @@ static void grid_cell(void *ud, int i, int x, int y, int focus) {
 }
 
 static int amb_on;   // the grid has its picture background (light header, night dock)
+// Wi-Fi at the right of a list's header, before its count; nothing when not connected. The outer arcs are dim when it's
+// weak. WIFI_ROOM: spaces in front of the count, where it goes.
+#define WIFI_ON (wifi_state() == WIFI_OK || wifi_state() == WIFI_WEAK)
+#define WIFI_ROOM (WIFI_ON ? "   " : "")
+static void draw_wifi(const char *count) {
+  enum { S = 34 };
+  static SDL_Texture *t[2];
+  int weak = wifi_state() == WIFI_WEAK;
+  if (!WIFI_ON) return;
+  if (!t[weak]) {
+    static Uint32 px[S * S];
+    for (int y = 0; y < S; y++) for (int x = 0; x < S; x++) {
+      float dx = x + .5f - S / 2.f, dy = S - 6 - (y + .5f), d = sqrtf(dx * dx + dy * dy), a = fmaxf(0, fminf(1, 4 - d));   // the dot
+      for (int i = 1; i <= 3 && dy > fabsf(dx) * .85f; i++) a = fmaxf(a, fmaxf(0, fminf(1, 2.3f - fabsf(d - 8 * i))) * (weak && i > 1 ? .35f : 1));
+      px[y * S + x] = (Uint32)(a * 255) << 24 | 0xffffff;
+    }
+    t[weak] = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, S, S);
+    if (!t[weak]) return;
+    SDL_UpdateTexture(t[weak], NULL, px, S * 4);
+    SDL_SetTextureBlendMode(t[weak], SDL_BLENDMODE_BLEND);
+    SDL_SetTextureColorMod(t[weak], DOT_ON_GROUND >> 16 & 255, DOT_ON_GROUND >> 8 & 255, DOT_ON_GROUND & 255);
+  }
+  SDL_RenderCopy(ren, t[weak], NULL, &(SDL_Rect){ RIGHT - dot_text_w(dot, DOT_LABEL_T, count), 28, S, S });
+}
+
 static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the header
   char label[96], lab[64], name[256];
   int folder, resumable = 0;
@@ -1002,7 +1028,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
       resumable = store_resume(p, NULL, NULL) == RES_PARTIAL;
     }
   }
-  snprintf(label, sizeof label, "%s%s%d / %d", lab, *lab ? " · " : "", cursor + 1, nitems);
+  snprintf(label, sizeof label, "%s%s%s%d / %d", WIFI_ROOM, lab, *lab ? " · " : "", cursor + 1, nitems);
   int lw = dot_text_w(dot, DOT_LABEL_T, label);
   // The covers move the Dot way (dot_grid): the rows slide, the focus ring slides, the next row peeks out.
   static DotGrid dg;
@@ -1011,6 +1037,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
   dot_grid(dot, &dg, (int)key, nitems, GCOLS, GROWS, top, cursor, 40, 96, GPW, GPH, 16, DOT_PEEK_BELOW | DOT_PEEK_ABOVE, grid_cell, NULL);
   title_scroll(DOT_TITLE, name, 40, 22, DOT_ON_GROUND, CW - lw - 40);   // over the row before, peeking out
   dot_text(dot, DOT_LABEL_T, label, RIGHT, 30, DOT_ON_GROUND, DOT_RIGHT, 0);
+  draw_wifi(label);
   DotHint h[4]; int n = 0;
   if (folder) h[n++] = (DotHint){ "A", "Open" };
   else h[n++] = (DotHint){ "A", resumable ? "Resume" : "Play" };
@@ -1184,8 +1211,8 @@ static void draw_browse(void) {
   for (int i = np > 2 ? np - 2 : 0; i < np; i++) {
     size_t l = strlen(crumb); snprintf(crumb + l, sizeof crumb - l, " / %s", part[i]);
   }
-  if (nitems > ROWS) snprintf(count, sizeof count, "%d–%d of %d", top + 1, top + ROWS < nitems ? top + ROWS : nitems, nitems);
-  else snprintf(count, sizeof count, nitems == 1 ? "1 item" : "%d items", nitems);
+  if (nitems > ROWS) snprintf(count, sizeof count, "%s%d–%d of %d", WIFI_ROOM, top + 1, top + ROWS < nitems ? top + ROWS : nitems, nitems);
+  else snprintf(count, sizeof count, nitems == 1 ? "%s1 item" : "%s%d items", WIFI_ROOM, nitems);
   draw_detail();
   // The rows move the Dot way (dot_list): they slide when the list scrolls, the paper slides to the focused row, and
   // the next row's top peeks out under the last when there's more.
@@ -1196,6 +1223,7 @@ static void draw_browse(void) {
   for (const char *c = jf_mode ? jstack[jf_depth].name : cwd; *c; c++) key = key * 33u + (unsigned char)*c;
   dot_list(dot, &dl, (int)key, nitems, ROWS, top, cursor, 476, 484 + DW, DOT_PEEK_BELOW | DOT_PEEK_ABOVE, browse_row, &mixed);
   dot_header(dot, crumb, count);   // over the row before, peeking out under it
+  draw_wifi(count);
   DotHint h[4]; int n = 0;
   if (jf_mode) {
     if (nitems && !jf_loading) {
