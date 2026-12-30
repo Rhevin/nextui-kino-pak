@@ -48,6 +48,8 @@ per cent of the one coming in, and how many are left. R2 on a file in `Videos/Do
   `<user>/downloads.txt`: item id, path, size chosen, state, last position sent.
 - **Kino has to be open.** Closing it pauses the queue; it goes on next time. Downloads also pause while a film
   streams from Jellyfin. That the handheld stays awake through a long download has to be checked on both devices.
+- Kino says so: "Downloading while Kino is open" when one is started, and "Downloads wait while this plays" once a film from
+  Jellyfin is on screen.
 - **Original:** `/Videos/{id}/stream?static=true` with `Range`, so it goes on where it broke off.
 - **Small:** the HLS stream Kino already asks for, one segment at a time, added to one `.ts` file. Only
   whole segments are written, and the list knows how many, so it goes on from there with a new converter. (Our FFmpeg has no muxers, so no MKV.)

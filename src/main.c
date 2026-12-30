@@ -68,6 +68,7 @@ static int notice_icon, notice_at_n, notice_n;
 static Uint32 notice_at;
 static Uint32 level_at; static int level, level_light;   // the volume (0-20) or brightness (0-10) bar: since when (0: not shown)
 static int opening;        // a film asked for and not playing yet: the busy card says STARTING
+static int tell_wait;      // a film was just started from Jellyfin: once it plays, say that the downloads wait
 static int sound_change;   // the sound track is being changed (asking the server for the stream again)
 static int lost_tries; static Uint32 retry_at;   // a Jellyfin stream that broke off: opened again from where it was
 // The network during this Jellyfin film: stalls (stops to buffer once playing), Wi-Fi drops since it started, and
@@ -745,7 +746,7 @@ static void play_jf(const JfItem *it, int from_start) {   // first ask the serve
   net_stalls = net_poor = net_was_buffering = 0; net_drops0 = wifi_drops(); net_t0 = SDL_GetTicks();
   net_log(NULL, "play %s from %.0f s, quality %d", playing_jf.id, from_start ? 0 : playing_jf.pos, settings.quality);
   jf_title(&playing_jf);
-  toast_until = 0; opening = 1;   // the busy card says it's starting (busy_now)
+  toast_until = 0; opening = tell_wait = 1;   // the busy card says it's starting (busy_now)
   start_job(J_PLAY);
 }
 
@@ -1878,7 +1879,7 @@ static void download_button(int b) {
   }
   if (b == BTN_A && st == DL_NONE && dlc_can(why, sizeof why)) {
     if (!dl_add(&dlc_item, &dlc_file, !dlc_orig())) { show_toast("Still deleting it: try again in a moment"); return; }
-    show_toast(dl_left(NULL) > 1 ? "Added to the downloads" : "Downloading");
+    show_toast(dl_left(NULL) > 1 ? "Added to the downloads" : "Downloading while Kino is open");
   } else if (b == BTN_A && st == DL_FAILED) dl_retry(dlc_item.id);
   else if (b == BTN_X && st) { dl_remove(dlc_item.id); show_toast(st == DL_DONE ? "Deleted from the card" : st == DL_FAILED ? "Removed" : "Stopped and deleted"); }
   else if (b != BTN_B && b != BTN_R2) return;
@@ -2614,6 +2615,10 @@ int main(int argc, char **argv) {
       }
       if (term_asked) running = 0;
       dl_hold(jf_playing);   // a stream gets all of the Wi-Fi
+      if (tell_wait && jf_playing && !opening && screen == SCR_PLAY && SDL_GetTicks() >= toast_until) {   // after "Weak Wi-Fi", if that shows
+        tell_wait = 0;
+        if (dl_left(NULL)) show_toast("Downloads wait while this plays");
+      }
       static unsigned dl_seen;
       if (dl_changes() != dl_seen && screen == SCR_BROWSE) { dl_seen = dl_changes(); if (!jf_mode) downloads_changed(); }
       if (net_reset) {
