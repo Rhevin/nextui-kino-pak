@@ -971,17 +971,30 @@ static void draw_detail_jf(void) {
 }
 
 static void size_label(double b, char *out, size_t n);
+static void len_label(double secs, char *out, size_t n);
+static void dl_time(const DlItem *d, char *out, size_t n) {   // "12 min" for what's left of it, by the last speed measured; "": none yet
+  double s = dl_secs(d); out[0] = 0;
+  if (s > 0) len_label(s < 60 ? 60 : s, out, n);
+}
 static void draw_detail_dl(const Item *it) {   // a download that isn't done
-  DlItem d; char buf[1100], sz[24], of[24];
+  DlItem d; char buf[1100], sz[24];
   if (!dl_get(it->dl, &d)) { draw_thumb_area(70, 126, "", 0); return; }   // just stopped: the list is made again in a moment
   dl_picture(&d, buf, sizeof buf); draw_thumb_area(70, 126, buf, 0);
   int series = *dl_series(&d, buf, sizeof buf);
   title_scroll(DOT_TITLE, series ? buf : d.title, 70, 366 - DY_SHORT, DOT_TEXT, 360);
   if (series) dot_text(dot, DOT_LABEL_T, d.title, 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
-  dot_text(dot, DOT_LABEL_T, d.state == DL_RUN ? "Downloading" : d.state == DL_FAILED ? "Stopped" : "Waiting", 70, 478 - DY, DOT_LABEL, DOT_LEFT, 0);
+  char left[24], state[40]; dl_time(&d, left, sizeof left);
+  if (d.state == DL_RUN && *left) snprintf(state, sizeof state, "%s left", left);
+  else snprintf(state, sizeof state, "%s", d.state == DL_RUN ? "Downloading" : d.state == DL_FAILED ? "Stopped" : "Waiting");
+  dot_text(dot, DOT_LABEL_T, state, 70, 478 - DY, d.state == DL_RUN ? DOT_TEXT : DOT_LABEL, DOT_LEFT, 0);
   if (d.state == DL_FAILED) { dot_text(dot, DOT_BODY_S, d.why, 70, 520 - DY, DOT_TEXT, DOT_LEFT, 360); return; }
-  size_label(d.done, sz, sizeof sz); size_label(d.size, of, sizeof of);
-  if (d.small && !d.pieces) snprintf(buf, sizeof buf, "Up to %s", of); else snprintf(buf, sizeof buf, d.small ? "%s of about %s" : "%s of %s", sz, of);
+  // Its size, and how fast it comes in, or for one that waits how long it takes: "About 806 MB · 2.8 MB/s", "Up to 900 MB · 12 min"
+  size_label(d.size, sz, sizeof sz);
+  snprintf(buf, sizeof buf, "%s%s", !d.small ? "" : d.pieces ? "About " : "Up to ", sz);
+  size_t l = strlen(buf); double v = dl_rate();
+  if (d.state == DL_WAIT && *left) snprintf(buf + l, sizeof buf - l, " · %s", left);
+  else if (d.state == DL_RUN && v >= 1e6) snprintf(buf + l, sizeof buf - l, " · %.1f MB/s", v / 1e6);
+  else if (d.state == DL_RUN && v >= 1e3) snprintf(buf + l, sizeof buf - l, " · %.0f kB/s", v / 1e3);
   dot_text(dot, DOT_BODY_S, buf, 70, 520 - DY, DOT_TEXT, DOT_LEFT, 360);
   dot_progress(dot, 70, 578 - DY, 360, dl_pct(&d) / 100.f, 0);
 }
@@ -1117,7 +1130,10 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
     folder = f->dir;
     if (folder) { snprintf(name, sizeof name, "%s", f->name);
                   snprintf(lab, sizeof lab, folder_count == 1 ? "Folder · 1 item" : folder_count >= 0 ? "Folder · %d items" : "Folder", folder_count); }
-    else if (*f->dl) { snprintf(name, sizeof name, "%s", f->name); dl_mark(f->dl, lab, sizeof lab); folder = 1; }   // A opens its card
+    else if (*f->dl) { snprintf(name, sizeof name, "%s", f->name); folder = 1;   // A opens its card
+      DlItem d; char left[24]; dl_mark(f->dl, lab, sizeof lab);
+      if (dl_get(f->dl, &d) == DL_RUN && (dl_time(&d, left, sizeof left), *left)) { size_t l = strlen(lab); snprintf(lab + l, sizeof lab - l, " · %s left", left); }
+    }
     else {
       MediaInfo mi; lab[0] = 0;
       title_of(f->name, name, sizeof name);

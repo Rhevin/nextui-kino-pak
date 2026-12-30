@@ -41,7 +41,8 @@ The download card:
 
 In lists and grids an item shows a mark: `▼ QUEUED`, `▼ 43%`, `▼ FAILED` or `ON CARD`. The Downloads folder in Videos shows
 the per cent of the one coming in, and how many are left. Inside, it begins with everything that isn't done, in the order it
-comes in: `The Crossing · Counterpart ▼ 55%`. A opens the download card. A series' folder shows once it has something to play.
+comes in: `The Crossing · Counterpart ▼ 55%`. Its card shows the time left and the
+speed, for one that waits how long it takes. A opens the download card. A series' folder shows once it has something to play.
 R2 on a file in `Videos/Downloads` deletes it, also without Wi-Fi.
 
 ## How it works

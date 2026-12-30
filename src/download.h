@@ -32,6 +32,7 @@ int dl_going(const char *path);                  // asked to be deleted, but the
 int dl_coming(const char *dir);                  // how many of those go into this folder, or one in it
 int dl_pct(const DlItem *d);
 double dl_secs(const DlItem *d);                 // how long the rest takes, by the last speed measured (0: none yet)
+double dl_rate(void);                            // bytes a second of the one coming in, 0: not measured yet
 int64_t dl_free(void);                           // room on the card, less what the queue still needs; -1 unknown
 int dl_fits(int64_t size, char *why, size_t n);  // 0: why not
 unsigned dl_changes(void);                       // counts up when a file came or went: a folder on screen is listed again

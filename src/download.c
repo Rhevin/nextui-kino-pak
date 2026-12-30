@@ -230,7 +230,11 @@ static void progress(const DlItem *d, int synced) {
   if (!quitting && !holding) send_positions();
 }
 
-static void measured(int small, double now) { speed[small] = speed[small] > 0 ? speed[small] * .7 + now * .3 : now; }
+static volatile double rate;   // bytes a second that came in of this one, for the screen (speed[1] goes by the film's length)
+static void measured(int small, double now, double bytes) {
+  rate = rate > 0 ? rate * .7 + bytes * .3 : bytes;
+  speed[small] = speed[small] > 0 ? speed[small] * .7 + now * .3 : now;
+}
 
 enum { R_DONE, R_STOPPED, R_NET, R_SERVER, R_FAILED };   // R_SERVER: it answers, but without the film: a few tries
 static int no_card(char *why, size_t wn) {
@@ -315,7 +319,7 @@ static int fetch_small(DlItem *d, char *why, size_t wn) {
   fprintf(stderr, "download: %.8s small, from piece %d of %d (%.1f MB)\n", d->id, d->piece, d->pieces, d->done / 1e6);
   small_files(d, &f, 0);
   unsigned char *b = NULL; int cap = 0, r = R_DONE;
-  int64_t synced = d->done, each = d->most / s.n; int mark = -1; Uint32 t0 = 0; double last = -1;
+  int64_t synced = d->done, each = d->most / s.n, came = 0; int mark = -1; Uint32 t0 = 0; double last = -1;
   while (d->piece < s.n) {
     int got = stop_now(NULL) ? AVERROR_EXIT : get_piece(s.piece[d->piece], &b, &cap);
     if (got <= 0) {
@@ -336,8 +340,8 @@ static int fetch_small(DlItem *d, char *why, size_t wn) {
     if (d->done - synced >= SYNC_BYTES) { if (!sync_part(d, fd, why, wn)) { r = R_FAILED; break; } synced = d->done; }
     else progress(d, 0);
     Uint32 t = SDL_GetTicks();
-    if (mark < 0) mark = d->piece, t0 = t;   // from the second one: the first had to wait
-    else if (t - t0 >= 5000) { measured(1, (double)(d->piece - mark) * each * 1000 / (t - t0)); mark = d->piece; t0 = t; }
+    if (mark < 0) mark = d->piece, came = d->done, t0 = t;   // from the second one: the first had to wait
+    else if (t - t0 >= 5000) { measured(1, (double)(d->piece - mark) * each * 1000 / (t - t0), (d->done - came) * 1000.0 / (t - t0)); mark = d->piece; came = d->done; t0 = t; }
   }
   free(b);
   jf_small_close(&s);
@@ -384,7 +388,7 @@ static int fetch(DlItem *d, char *why, size_t wn) {   // d: a copy; the list is 
     if (d->done - synced >= SYNC_BYTES) { if (!sync_part(d, fd, why, wn)) { r = R_FAILED; break; } synced = d->done; }
     else progress(d, 0);
     Uint32 t = SDL_GetTicks();
-    if (t - t0 >= 2000) { measured(0, (d->done - mark) * 1000.0 / (t - t0)); mark = d->done; t0 = t; }
+    if (t - t0 >= 2000) { double v = (d->done - mark) * 1000.0 / (t - t0); measured(0, v, v); mark = d->done; t0 = t; }
   }
   free(b); avio_closep(&io);
   return part_end(d, fd, r, &f, why, wn);
@@ -421,6 +425,7 @@ static int worker(void *u) {
     DlItem d = e->d; char why[64] = "";
     SDL_UnlockMutex(mx);
     int64_t from = d.done;
+    rate = 0;
     int r = fetch(&d, why, sizeof why);
     SDL_LockMutex(mx);
     if (!(e = find(d.id))) continue;
@@ -560,6 +565,7 @@ double dl_secs(const DlItem *d) {
   double left = d->small ? d->most * (d->pieces ? 1 - (double)d->piece / d->pieces : 1) : d->size - d->done, v = speed[!!d->small];
   return v > 0 ? left / v : 0;
 }
+double dl_rate(void) { return rate; }
 int64_t dl_free(void) {
   char up[1024]; snprintf(up, sizeof up, "%s", folder); char *s = strrchr(up, '/'); if (s) *s = 0;   // Videos: always there
   int64_t left = room(up);
