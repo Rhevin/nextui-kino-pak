@@ -39,8 +39,10 @@ The download card:
 - Small is offered when it saves at least a fifth, or when there's no other way. The last choice is remembered; small at first.
 - The time shows once Kino has measured the speed.
 
-In lists and grids an item shows a mark: `▼ QUEUED`, `▼ 43%`, `▼ FAILED` or `ON CARD`. The Jellyfin row in Videos shows the
-per cent of the one coming in, and how many are left. R2 on a file in `Videos/Downloads` deletes it, also without Wi-Fi.
+In lists and grids an item shows a mark: `▼ QUEUED`, `▼ 43%`, `▼ FAILED` or `ON CARD`. The Downloads folder in Videos shows
+the per cent of the one coming in, and how many are left. Inside, it begins with everything that isn't done, in the order it
+comes in: `The Crossing · Counterpart ▼ 55%`. A opens the download card. A series' folder shows once it has something to play.
+R2 on a file in `Videos/Downloads` deletes it, also without Wi-Fi.
 
 ## How it works
 

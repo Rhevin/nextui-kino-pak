@@ -27,6 +27,9 @@ int dl_add(const JfItem *it, const JfFile *f, int small);   // 1 queued
 void dl_remove(const char *id);                  // stops it, and deletes its files
 void dl_retry(const char *id);
 int dl_left(int *pct);                           // how many waiting or coming in; pct: of the one coming in, -1 none
+int dl_pending(int i, DlItem *out);              // the i-th that isn't done: coming in, then waiting, then failed; 0: no more
+int dl_going(const char *path);                  // asked to be deleted, but the thread is busy with another film: not listed
+int dl_coming(const char *dir);                  // how many of those go into this folder, or one in it
 int dl_pct(const DlItem *d);
 double dl_secs(const DlItem *d);                 // how long the rest takes, by the last speed measured (0: none yet)
 int64_t dl_free(void);                           // room on the card, less what the queue still needs; -1 unknown

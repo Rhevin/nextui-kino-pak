@@ -526,6 +526,35 @@ int dl_left(int *pct) {
   SDL_UnlockMutex(mx);
   return n;
 }
+int dl_pending(int i, DlItem *out) {
+  static const int ORDER[] = { DL_RUN, DL_WAIT, DL_FAILED };
+  int s = DL_NONE;
+  if (!th) return s;
+  SDL_LockMutex(mx);
+  for (int o = 0; o < 3 && !s; o++)
+    for (int k = 0; k < nents && !s; k++) if (ents[k].d.state == ORDER[o] && !i--) { s = ORDER[o]; if (out) *out = ents[k].d; }
+  SDL_UnlockMutex(mx);
+  return s;
+}
+int dl_going(const char *path) {
+  int g = 0;
+  if (!th) return 0;
+  SDL_LockMutex(mx);
+  for (int i = 0; i < nents && !g; i++) g = ents[i].d.state == DL_GONE && !strcmp(ents[i].d.path, path);
+  SDL_UnlockMutex(mx);
+  return g;
+}
+int dl_coming(const char *dir) {
+  int n = 0; size_t l = strlen(dir);
+  if (!th) return 0;
+  SDL_LockMutex(mx);
+  for (int i = 0; i < nents; i++) {
+    const DlItem *d = &ents[i].d;
+    n += (d->state == DL_WAIT || d->state == DL_RUN || d->state == DL_FAILED) && !strncmp(d->path, dir, l) && d->path[l] == '/';
+  }
+  SDL_UnlockMutex(mx);
+  return n;
+}
 int dl_pct(const DlItem *d) { return d->small && d->pieces ? (int)(d->piece * 100LL / d->pieces) : d->size > 0 ? (int)(d->done * 100 / d->size) : 0; }
 double dl_secs(const DlItem *d) {
   double left = d->small ? d->most * (d->pieces ? 1 - (double)d->piece / d->pieces : 1) : d->size - d->done, v = speed[!!d->small];

@@ -46,6 +46,7 @@ static int opt_tab(int o) { int t = 0; while (t + 1 < NTABS && o >= TAB_FIRST[t 
 typedef struct {
   char name[256]; int dir, virt;   // virt: the Jellyfin row at the SD card root
   int recent;                      // the "Recently played" row in Videos
+  char dl[40];                     // a download that isn't done, at the top of Videos/Downloads: its id, else ""
   time_t mtime;                    // "Recently added" in a local grid
   char cover[1100]; int cover_set; // local grid: a picture next to it, "frame:<video>", or "" (worked out once)
 } Item;
@@ -246,13 +247,27 @@ static int skipped(const char *n) {
   return n[0] == '.' && (!settings.hidden || !n[1] || n[1] == '_' || !strcmp(n, ".."));
 }
 
+// A folder in Videos/Downloads made for a film that's still coming in, with nothing to play yet: not listed, the film is.
+static int has_video(const char *path, int deep) {
+  DIR *d = opendir(path); struct dirent *e; int has = 0;
+  while (d && !has && (e = readdir(d))) {
+    if (skipped(e->d_name)) continue;
+    char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+    if (stat(p, &st) == 0) has = S_ISDIR(st.st_mode) ? deep > 0 && has_video(p, deep - 1) : is_video(e->d_name);
+  }
+  if (d) closedir(d);
+  return has;
+}
+static int in_downloads(const char *path) { return !strcmp(path, dl_folder()); }
+static int only_coming(const char *path) { return !in_downloads(path) && dl_coming(path) && !has_video(path, 2); }
+
 static int count_dir(const char *path) {
   DIR *d = opendir(path); if (!d) return 0;
-  int n = 0; struct dirent *e;
+  int n = in_downloads(path) ? dl_coming(path) : 0; struct dirent *e;
   while ((e = readdir(d))) {
     if (skipped(e->d_name)) continue;
     char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
-    if (stat(p, &st) == 0 && (S_ISDIR(st.st_mode) || is_video(e->d_name))) n++;
+    if (stat(p, &st) == 0 && (S_ISDIR(st.st_mode) ? !only_coming(p) : is_video(e->d_name) && !dl_going(p))) n++;
   }
   closedir(d);
   return n;
@@ -295,11 +310,37 @@ static int folder_picture(const char *dir, char *out, size_t n) {
   return 0;
 }
 
+// A download that isn't done: its row's name, "The Crossing · Counterpart" (the series is the folder it goes into).
+static const char *dl_series(const DlItem *d, char *out, size_t n) {
+  size_t l = strlen(dl_folder());
+  out[0] = 0;
+  if (*d->series_id && strlen(d->path) > l) snprintf(out, n, "%.*s", (int)strcspn(d->path + l + 1, "/"), d->path + l + 1);
+  return out;
+}
+static void dl_name(const DlItem *d, char *out, size_t n) {
+  char series[128]; int s, e, at = 0;
+  if (*d->series_id) sscanf(d->title, "S%d · E%d · %n", &s, &e, &at);
+  dl_series(d, series, sizeof series);
+  snprintf(out, n, "%.150s%s%s", d->title + at, *series ? " · " : "", series);
+}
+static void dl_picture(const DlItem *d, char *out, size_t n) {   // from the server, as in its own lists: there's no film to take one from
+  JfItem it = { .has_backdrop = 1 };
+  snprintf(it.id, sizeof it.id, "%s", d->id); snprintf(it.type, sizeof it.type, *d->series_id ? "Episode" : "Movie");
+  jf_image_url(&it, THUMB_W, THUMB_H, out, n);
+}
+static void dl_cover(const DlItem *d, char *out, size_t n) {   // the one on the card, or the server's until it's there
+  char series[128]; dl_series(d, series, sizeof series);
+  if (*series) snprintf(out, n, "%s/%s/poster.jpg", dl_folder(), series);
+  else { snprintf(out, n, "%s", d->path); char *x = strrchr(out, '.'); if (x) snprintf(x, n - (x - out), ".jpg"); }
+  if (!file_exists(out)) jf_cover_url(*d->series_id ? d->series_id : d->id, out, n);
+}
+
 static void item_path(int i, char *out, size_t n);
 static const char *cover_of(int i) {   // a picture next to the film, else frames from it (folders: their first film)
   Item *it = &items[i];
   if (it->cover_set) return it->cover;
   it->cover_set = 1; it->cover[0] = 0;
+  if (*it->dl) { DlItem d; if (dl_get(it->dl, &d)) dl_cover(&d, it->cover, sizeof it->cover); return it->cover; }
   char p[1100], c[1100]; item_path(i, p, sizeof p);
   if (it->dir) {
     if (folder_picture(p, c, sizeof c)) { snprintf(it->cover, sizeof it->cover, "%s", c); return it->cover; }
@@ -343,7 +384,7 @@ static void want_media(void) {
       item_path(cursor, sel, sizeof sel);
       if (items[cursor].dir) folder_count = count_dir(sel);
     }
-    media_want(NULL, one, cursor < nitems && !items[cursor].dir ? 1 : 0);
+    media_want(NULL, one, cursor < nitems && !items[cursor].dir && !*items[cursor].dl ? 1 : 0);
     return;
   }
   if (jf_mode && jf_grid) {   // the covers in view, then the next page
@@ -369,9 +410,10 @@ static void want_media(void) {
   const char *paths[ROWS_MAX]; static char buf[ROWS_MAX][1400];
   int n = 0;
   for (int i = top; i < nitems && i < top + ROWS && n < ROWS_MAX; i++)
-    if (!items[i].dir) { item_path(i, buf[n], sizeof buf[n]); paths[n] = buf[n]; n++; }
-  char sel[1400] = "";
-  if (cursor < nitems && !items[cursor].dir) item_path(cursor, sel, sizeof sel);
+    if (!items[i].dir && !*items[i].dl) { item_path(i, buf[n], sizeof buf[n]); paths[n] = buf[n]; n++; }
+  char sel[1400] = ""; DlItem d;
+  if (cursor < nitems && *items[cursor].dl) { if (dl_get(items[cursor].dl, &d)) dl_picture(&d, sel, sizeof sel); }
+  else if (cursor < nitems && !items[cursor].dir) item_path(cursor, sel, sizeof sel);
   media_want(sel, paths, n);
   folder_count = -1;
   if (cursor < nitems && items[cursor].dir && !items[cursor].virt) { item_path(cursor, sel, sizeof sel); folder_count = items[cursor].recent ? recents(NULL) : count_dir(sel); }
@@ -407,9 +449,10 @@ static void list_dir(void) {
     char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", cwd, e->d_name);
     if (stat(p, &st) != 0) continue;
     int dir = S_ISDIR(st.st_mode);
-    if (!dir && !is_video(e->d_name)) continue;
+    if (dir ? only_coming(p) : !is_video(e->d_name) || dl_going(p)) continue;
     if (nitems == cap) { cap = cap ? cap * 2 : 64; items = realloc(items, cap * sizeof *items); }
     snprintf(items[nitems].name, sizeof items[nitems].name, "%s", e->d_name);
+    items[nitems].dl[0] = 0;
     items[nitems].mtime = st.st_mtime; items[nitems].cover_set = items[nitems].virt = items[nitems].recent = 0;
     items[nitems++].dir = dir;
   }
@@ -434,6 +477,16 @@ static void list_dir(void) {
       if (items[i].dir || store_resume(p, NULL, NULL) != RES_SEEN) items[k++] = items[i];
     }
     nitems = k;
+  }
+  if (in_downloads(cwd)) {   // Videos/Downloads begins with what's still to come, also what goes into a series' folder
+    DlItem d; int n = 0; while (dl_pending(n, NULL)) n++;
+    Item *all = n ? calloc(nitems + n, sizeof *all) : NULL;
+    if (all) {
+      int k = 0;
+      for (; k < n && dl_pending(k, &d); k++) { dl_name(&d, all[k].name, sizeof all[k].name); snprintf(all[k].dl, sizeof all[k].dl, "%s", d.id); }
+      if (nitems) memcpy(all + k, items, nitems * sizeof *items);
+      free(items); items = all; nitems += k;
+    }
   }
   if (!strcmp(cwd, home) && !shots_mode) {   // Videos, where Kino starts, begins with Jellyfin and the last played films
     int n = recents(NULL) ? 2 : 1;
@@ -706,7 +759,7 @@ static void leave_dir(void) {
   if (s) { snprintf(left, sizeof left, "%s", s + 1); *s = 0; }
   list_dir();
   int c = stack[--depth];   // back on the folder we came out of (found by name: from Videos up, there's no stack entry)
-  for (int i = 0; i < nitems; i++) if (!items[i].virt && !strcmp(items[i].name, left)) { c = i; break; }
+  for (int i = 0; i < nitems; i++) if (!items[i].virt && !*items[i].dl && !strcmp(items[i].name, left)) { c = i; break; }
   set_cursor(c);
 }
 
@@ -917,6 +970,22 @@ static void draw_detail_jf(void) {
   dot_progress(dot, 70, 578 - DY, 360, it->played ? 1 : it->runtime > 0 ? (float)(it->pos / it->runtime) : 0, 0);
 }
 
+static void size_label(double b, char *out, size_t n);
+static void draw_detail_dl(const Item *it) {   // a download that isn't done
+  DlItem d; char buf[1100], sz[24], of[24];
+  if (!dl_get(it->dl, &d)) { draw_thumb_area(70, 126, "", 0); return; }   // just stopped: the list is made again in a moment
+  dl_picture(&d, buf, sizeof buf); draw_thumb_area(70, 126, buf, 0);
+  int series = *dl_series(&d, buf, sizeof buf);
+  title_scroll(DOT_TITLE, series ? buf : d.title, 70, 366 - DY_SHORT, DOT_TEXT, 360);
+  if (series) dot_text(dot, DOT_LABEL_T, d.title, 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
+  dot_text(dot, DOT_LABEL_T, d.state == DL_RUN ? "Downloading" : d.state == DL_FAILED ? "Stopped" : "Waiting", 70, 478 - DY, DOT_LABEL, DOT_LEFT, 0);
+  if (d.state == DL_FAILED) { dot_text(dot, DOT_BODY_S, d.why, 70, 520 - DY, DOT_TEXT, DOT_LEFT, 360); return; }
+  size_label(d.done, sz, sizeof sz); size_label(d.size, of, sizeof of);
+  if (d.small && !d.pieces) snprintf(buf, sizeof buf, "Up to %s", of); else snprintf(buf, sizeof buf, d.small ? "%s of about %s" : "%s of %s", sz, of);
+  dot_text(dot, DOT_BODY_S, buf, 70, 520 - DY, DOT_TEXT, DOT_LEFT, 360);
+  dot_progress(dot, 70, 578 - DY, 360, dl_pct(&d) / 100.f, 0);
+}
+
 static void draw_detail(void) {
   if (jf_mode) { draw_detail_jf(); return; }
   dot_card(dot, 40, 96, 420, 528 - DY);
@@ -931,6 +1000,7 @@ static void draw_detail(void) {
   Item *it = &items[cursor];
   char path[1400], title[256], buf[64];
   item_path(cursor, path, sizeof path);
+  if (*it->dl) { draw_detail_dl(it); return; }
   title_of(it->name, title, sizeof title);
   draw_thumb_area(70, 126, path, it->dir);
   title_scroll(DOT_TITLE, it->dir ? it->name : title, 70, 366 - DY_SHORT, DOT_TEXT, 360);   // too long: it scrolls
@@ -943,12 +1013,6 @@ static void draw_detail(void) {
     dot_text(dot, DOT_LABEL_T, jf_logged_in() ? "Server · logged in" : "Server · not connected", 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
     if (jf_logged_in()) {
       dot_text(dot, DOT_BODY_S, jf_user_name(), 70, 462 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
-      int pct, left = dl_left(&pct);
-      if (left) {
-        snprintf(buf, sizeof buf, left == 1 ? "1 download left" : "%d downloads left", left);
-        dot_text(dot, DOT_BODY_S, buf, 70, 502 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
-        if (pct >= 0) dot_progress(dot, 70, 578 - DY, 360, pct / 100.f, 0);
-      }
     }
     else dot_text(dot, DOT_BODY_S, "Press A to connect with Quick Connect.", 70, 462 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
     return;
@@ -956,6 +1020,12 @@ static void draw_detail(void) {
   if (it->dir) {
     snprintf(buf, sizeof buf, it->recent ? "Last %d played" : folder_count == 1 ? "Folder · 1 item" : "Folder · %d items", folder_count);
     dot_text(dot, DOT_LABEL_T, buf, 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
+    int pct, left = !it->recent && in_downloads(path) ? dl_left(&pct) : 0;
+    if (left) {
+      snprintf(buf, sizeof buf, left == 1 ? "1 download left" : "%d downloads left", left);
+      dot_text(dot, DOT_BODY_S, buf, 70, 462 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
+      if (pct >= 0) dot_progress(dot, 70, 578 - DY, 360, pct / 100.f, 0);
+    }
     return;
   }
   MediaInfo mi; int known = media_info(path, &mi);
@@ -1017,7 +1087,7 @@ static void grid_cell(void *ud, int i, int x, int y, int focus) {
     seen = it->played; fresh = it->folder && it->unplayed > 0;
   } else {
     snprintf(url, sizeof url, "%s", cover_of(i));
-    if (!items[i].dir) {
+    if (!items[i].dir && !*items[i].dl) {
       char p[1400]; double pos, dur; item_path(i, p, sizeof p);
       int st = store_resume(p, &pos, &dur);
       seen = st == RES_SEEN; if (st == RES_PARTIAL && dur > 0) prog = (float)(pos / dur);
@@ -1025,7 +1095,7 @@ static void grid_cell(void *ud, int i, int x, int y, int focus) {
   }
   dot_poster(dot, *url ? poster_tex(url) : NULL, x, y, GPW, GPH, focus, prog, seen, fresh);
   char mark[24];
-  if (jf_mode && dl_mark(jitems[i].id, mark, sizeof mark)) {   // its download, at the top left
+  if (dl_mark(jf_mode ? jitems[i].id : items[i].dl, mark, sizeof mark)) {   // its download, at the top left
     int tw = dot_text_w(dot, DOT_PILL_MONO, mark), lh = dot_line_h(dot, DOT_PILL_MONO);
     dot_rect(dot, x + 10, y + 10, tw + 24, lh + 8, (lh + 8) / 2, DOT_CARD, 225);
     dot_text(dot, DOT_PILL_MONO, mark, x + 22, y + 14, DOT_TEXT, DOT_LEFT, 0);
@@ -1047,6 +1117,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
     folder = f->dir;
     if (folder) { snprintf(name, sizeof name, "%s", f->name);
                   snprintf(lab, sizeof lab, folder_count == 1 ? "Folder · 1 item" : folder_count >= 0 ? "Folder · %d items" : "Folder", folder_count); }
+    else if (*f->dl) { snprintf(name, sizeof name, "%s", f->name); dl_mark(f->dl, lab, sizeof lab); folder = 1; }   // A opens its card
     else {
       MediaInfo mi; lab[0] = 0;
       title_of(f->name, name, sizeof name);
@@ -1191,7 +1262,8 @@ static void browse_row(void *ud, int i, int y, int sel) {
     else if (it->pos > 0 && it->runtime > 0) snprintf(meta, sizeof meta, "%d%%", (int)(100 * it->pos / it->runtime));
     else if (it->folder && it->unplayed) snprintf(meta, sizeof meta, "%d NEW", it->unplayed);
     else if (!it->folder && it->runtime > 0) fmt_time(it->runtime, meta, sizeof meta);
-  } else if (!items[i].dir) {
+  } else if (*items[i].dl) dl_mark(items[i].dl, meta, sizeof meta);
+  else if (!items[i].dir) {
     item_path(i, path, sizeof path);
     double pos, dur; MediaInfo mi;
     int st = store_resume(path, &pos, &dur);
@@ -1199,12 +1271,12 @@ static void browse_row(void *ud, int i, int y, int sel) {
     else if (st == RES_PARTIAL && dur > 0) snprintf(meta, sizeof meta, "%d%%", (int)(100 * pos / dur));
     else if (media_info(path, &mi) && mi.duration > 0) fmt_time(mi.duration, meta, sizeof meta);
   }
-  int off = items[i].virt && jf_offline();
+  int off = items[i].virt && jf_offline(), soon = !jf_mode && *items[i].dl;
   if (off) snprintf(meta, sizeof meta, "NO WI-FI");
-  else if (items[i].virt) { int pct, left = dl_left(&pct); if (pct >= 0) snprintf(meta, sizeof meta, "▼ %d%%", pct); else if (left) snprintf(meta, sizeof meta, "▼ %d", left); }
+  else if (!jf_mode && items[i].dir && !items[i].recent && (item_path(i, path, sizeof path), in_downloads(path))) { int pct, left = dl_left(&pct); if (pct >= 0) snprintf(meta, sizeof meta, "▼ %d%%", pct); else if (left) snprintf(meta, sizeof meta, "▼ %d", left); }
   int icon = items[i].virt ? DOT_I_TV : jf_mode && !strcmp(jitems[i].type, "Special") ? DOT_I_PLAY : items[i].dir ? DOT_I_FOLDER : DOT_I_FILM;
   if (icon == DOT_I_FILM && !mixed) icon = DOT_I_NONE;   // only videos here: the icon says nothing, the title gets the room
-  dot_row(dot, 476, y, 484 + DW, icon, items[i].dir && !jf_mode ? items[i].name : title, NULL, meta,
+  dot_row(dot, 476, y, 484 + DW, icon, (items[i].dir || soon) && !jf_mode ? items[i].name : title, NULL, meta,
           (sel ? DOT_FOCUS : 0) | (off ? DOT_OFF : 0), 0);
 }
 
@@ -1276,7 +1348,7 @@ static void draw_browse(void) {
     h[n++] = (DotHint){ "A", "Open" };
     h[n++] = (DotHint){ "X", jf_logged_in() ? "Change server" : "Add server" };
   }
-  else if (nitems && items[cursor].dir) h[n++] = (DotHint){ "A", "Open" };
+  else if (nitems && (items[cursor].dir || *items[cursor].dl)) h[n++] = (DotHint){ "A", "Open" };
   else if (nitems) {
     char path[1400]; item_path(cursor, path, sizeof path);
     if (store_resume(path, NULL, NULL) == RES_PARTIAL) { h[n++] = (DotHint){ "A", "Resume" }; h[n++] = (DotHint){ "X", "From start" }; }
@@ -1850,6 +1922,7 @@ static void draw_download(void) {
   if (st) h[n++] = (DotHint){ "X", st == DL_DONE ? "Delete from card" : st == DL_FAILED ? "Remove" : "Stop and delete" };
   dot_dock(dot, h, n);
 }
+static void downloads_changed(void);
 static void open_download(void) {   // R2 in the browser
   DlItem d;
   if (!nitems || (jf_mode && jf_loading)) return;
@@ -1863,8 +1936,10 @@ static void open_download(void) {   // R2 in the browser
     if (dl_get(dlc_item.id, NULL) == DL_NONE) { snprintf(dlc_ask, sizeof dlc_ask, "%s", dlc_item.id); start_job(J_FILE); }
   } else {   // a downloaded file in Videos/Downloads
     char p[1400]; item_path(cursor, p, sizeof p);
-    if (items[cursor].dir || !dl_get_path(p, &d)) return;
+    int soon = *items[cursor].dl;
+    if (items[cursor].dir || !(soon ? dl_get(items[cursor].dl, &d) : dl_get_path(p, &d))) return;
     memset(&dlc_item, 0, sizeof dlc_item);
+    if (soon) { dl_picture(&d, p, sizeof p); dl_series(&d, dlc_item.series, sizeof dlc_item.series); }
     snprintf(dlc_item.id, sizeof dlc_item.id, "%s", d.id); snprintf(dlc_item.name, sizeof dlc_item.name, "%.159s", d.title);
     snprintf(dlc_pic, sizeof dlc_pic, "%s", p);
   }
@@ -1883,7 +1958,9 @@ static void download_button(int b) {
   } else if (b == BTN_A && st == DL_FAILED) dl_retry(dlc_item.id);
   else if (b == BTN_X && st) { dl_remove(dlc_item.id); show_toast(st == DL_DONE ? "Deleted from the card" : st == DL_FAILED ? "Removed" : "Stopped and deleted"); }
   else if (b != BTN_B && b != BTN_R2) return;
-  screen = SCR_BROWSE; want_media();
+  screen = SCR_BROWSE;
+  if (b == BTN_X && !jf_mode) downloads_changed();   // gone from the list at once
+  want_media();
 }
 // A download came or went while its folder is on screen: listed again, the cursor on the same film.
 static void downloads_changed(void) {
@@ -2242,11 +2319,11 @@ static void on_button(int b) {
           jf_depth++; jstack[jf_depth].cursor = 0;
           jf_open(jitems[cursor].id, jitems[cursor].type, jitems[cursor].name);
         } else play(cursor, 0);
-      } else if (nitems) { if (items[cursor].dir) enter_dir(); else play(cursor, 0); }
+      } else if (nitems) { if (items[cursor].dir) enter_dir(); else if (*items[cursor].dl) open_download(); else play(cursor, 0); }
       break;
     case BTN_X:
       if (!jf_mode && nitems && items[cursor].virt) jf_address();
-      else if (nitems && !items[cursor].dir && !(jf_mode && jf_loading)) play(cursor, 1);
+      else if (nitems && !items[cursor].dir && !(jf_mode && jf_loading) && (jf_mode || !*items[cursor].dl)) play(cursor, 1);
       break;
     case BTN_B:
       if (jf_mode) { if (jf_loading) list_back = 1; else jf_leave_level(); }   // loading: back once the server answered or timed out
