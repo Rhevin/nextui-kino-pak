@@ -71,7 +71,7 @@ Run `build/shots.sh` to render headless screenshots (`DOT_SCREEN=1280x720`, `720
 
 ## Thanks
 
-[Rhevin](https://github.com/Rhevin) wrote most of the graphics chip work in 1.4.0 and seven of the changes in 1.5.0, among them dimming with START, the volume and brightness bars on Anbernic and faster styled subtitles, and has found and fixed several playback bugs. Their [fork](https://github.com/Rhevin/nextui-kino-pak) adds H.264 and HEVC hardware decoding for the Anbernic H700, tested on the RG SP (build it yourself).
+[Rhevin](https://github.com/Rhevin) wrote most of the graphics chip work in 1.4.0 and seven of the changes in 1.5.0, among them dimming with START, the volume and brightness bars on Anbernic and faster styled subtitles. In 1.6.0 Recently played, hidden files, the "Show - 02" episode names and reading films in bursts are theirs. They have also found and fixed several playback bugs. Their [fork](https://github.com/Rhevin/nextui-kino-pak) adds H.264 and HEVC hardware decoding for the Anbernic H700, tested on the RG SP (build it yourself).
 
 ## Licence
 
