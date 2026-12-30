@@ -15,7 +15,9 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 
 ## Features
 
-- **SD card & cover grid:** browse folders and videos with thumbnails, runtime, codec and resume progress. Film folders display as a cover grid using local artwork (`Film.jpg`, `poster.jpg`, etc.) or extracted frames.
+- **SD card & cover grid:** browse folders and videos with thumbnails, runtime, codec and resume progress. Film folders display as a cover grid using local artwork (`Film.jpg`, `poster.jpg`, etc.) or extracted frames. Folders named `Title (2024)` show their year, and folders show the size and codec of their first video.
+- **Library view:** Options → Device shows films and series as a list with an info card instead of covers, on the SD card and in Jellyfin.
+- **Covers from Jellyfin:** `tools/jellyfin-covers.py`, run on a computer, names the shows on the SD card as Jellyfin does and adds the covers of shows and seasons. Resume positions are kept.
 - **Jellyfin:** auto-discovers your server (or asks for its address when it can't find it) and signs in with Quick Connect. Supports Continue watching, Next up, cover grids, direct play or automatic transcoding, progress sync, Up next countdown, and Skip intro/recap/credits.
 - **Scrubbing & battery:** press **▼** while playing to scrub, with a picture of where you'll land (decoded from the film, or Jellyfin's trickplay images when the server has them; up to 1080p). The controls also tell you what time the film will be over (if the handheld's clock is set) and how much battery is left.
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
@@ -73,7 +75,7 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 | **▼** | Move down | Scrub progress bar (**A** to jump) |
 | **L1 / R1** | Page up / down | Cycle picture filter |
 | **L2 / R2** | | Cycle aspect mode |
-| **SELECT** (short press) | Sort covers | Toggle subtitles |
+| **SELECT** (short press) | Sort the library | Toggle subtitles |
 | **START** | Night dim: off, low, medium, high | The same |
 | **MENU** (short press) | Quit | Quit (saves position) |
 | **MENU + volume** | Screen brightness (NextUI) | Screen brightness (NextUI) |
