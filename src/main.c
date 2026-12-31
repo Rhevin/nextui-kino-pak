@@ -1209,7 +1209,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
       if (dl_get(f->dl, &d) == DL_RUN && (dl_time(&d, left, sizeof left), *left)) { size_t l = strlen(lab); snprintf(lab + l, sizeof lab - l, " · %s left", left); }
     } else if (f->virt) snprintf(lab, sizeof lab, jf_offline() ? "No Wi-Fi" : "Server");
     else if (f->recent) snprintf(lab, sizeof lab, "Last %d played", folder_count);
-    else if (folder) snprintf(lab, sizeof lab, folder_count == 1 ? "%s%s%s1 item" : "%s%s%s%d items", *yr || *res ? yr : "Folder · ", res, *res ? " · " : "", folder_count);
+    else if (folder) snprintf(lab, sizeof lab, folder_count == 1 ? "%s1 item" : "%s%d items", *yr ? yr : "Folder · ", folder_count);   // size and codec are in the list's card: here they'd leave no room for the name
     else {
       snprintf(lab, sizeof lab, "%s%s%s%s", yr, len, *len && *res ? " · " : "", res);
       if (*yr && !*len && !*res) lab[strlen(lab) - strlen(" · ")] = 0;   // the year alone, until the facts are in
@@ -2226,7 +2226,9 @@ static void change_option(int dir) {
     }
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
-    case O_LIST: settings.list = !settings.list; set_cursor(cursor); break;   // the same film, scrolled into view
+    case O_LIST: settings.list = !settings.list; set_cursor(cursor);   // the same film, scrolled into view
+      if (player_active()) { media_want(NULL, NULL, 0); media_want_posters(NULL, 0); }   // as in play()
+      break;
     case O_RECENT:
       settings.recent = (settings.recent + RECENT_MAX + 1 + dir) % (RECENT_MAX + 1);
       if (!jf_mode && !player_active()) relist();   // while a film plays: when it stops
