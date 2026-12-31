@@ -2,6 +2,7 @@
 // Also: pictures of the screen, and button presses. NOIMAGE=n: the import is refused from the nth on. NOTEX=n: no texture for
 // the nth. DIRTY=1: complains when Kino leaves GL's settings changed for SDL.
 #define _GNU_SOURCE
+#include <errno.h>
 #include <SDL2/SDL.h>
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -56,7 +57,7 @@ static void *press(void *u) { (void)u; char b[600]; snprintf(b, sizeof b, "%s", 
       if (strchr(c, 'l')) { int f = open("/dev/shm/SharedSettings", O_RDWR), x = 0; pread(f, &x, 4, 4); x--; pwrite(f, &x, 4, 4); close(f); }
       usleep(ms * 500); t += ms / 1000.; e.type = SDL_CONTROLLERBUTTONUP; e.cbutton.state = 0; SDL_PushEvent(&e); } }
   return NULL; }
-__attribute__((constructor)) static void go(void) { if (getenv("PRESS")) { pthread_t t; pthread_create(&t, NULL, press, NULL); } }
+__attribute__((constructor)) static void go(void) { if (getenv("PRESS") && !strcmp(program_invocation_short_name, "kino")) { pthread_t t; pthread_create(&t, NULL, press, NULL); } }
 // GL's settings before and after Kino's own drawing (glViewport is its first change, SDL_RenderFlush comes before)
 static GLint seen[12]; static void state(GLint *v) { static const GLenum n[] = { GL_CURRENT_PROGRAM, GL_ARRAY_BUFFER_BINDING, GL_ACTIVE_TEXTURE, 0x8D67, GL_TEXTURE_BINDING_2D, GL_FRAMEBUFFER_BINDING, GL_BLEND, GL_SCISSOR_TEST };
   for (int i = 0; i < 8; i++) R(glGetIntegerv)(n[i], &v[i]); R(glGetIntegerv)(GL_VIEWPORT, v + 8); }

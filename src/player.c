@@ -101,8 +101,10 @@ static void on_property(mpv_event_property *p) {
   int64_t i = have && p->format == MPV_FORMAT_INT64 ? *(int64_t *)p->data : 0;
   int f = have && p->format == MPV_FORMAT_FLAG ? *(int *)p->data : 0;
   const char *str = have && p->format == MPV_FORMAT_STRING ? *(char **)p->data : "";
-  if (!strcmp(p->name, "time-pos")) o.pos = d;
-  else if (!strcmp(p->name, "duration")) o.dur = d;
+  // Kept here too, not only when the screen asks: with the bar hidden nobody does for 30 s, and a film that played to its
+  // end then looked like it broke off. Not while the old stream is still ending (its place isn't the new one's).
+  if (!strcmp(p->name, "time-pos")) { o.pos = d; if (active && !replaced && d > 0) last_pos = d; }
+  else if (!strcmp(p->name, "duration")) { o.dur = d; if (active && !replaced && d > 0) last_dur = d; }
   else if (!strcmp(p->name, "paused-for-cache")) o.wait = f;
   else if (!strcmp(p->name, "core-idle")) o.idle = f;
   else if (!strcmp(p->name, "pause")) o.pause = f;
@@ -279,11 +281,12 @@ static void crop_update(const unsigned char *px, int pitch, int w, int h) {
 static void log_redacted(const char *prefix, const char *text) {
   char out[2048]; size_t n = 0;
   static const char *keys[] = { "apikey=", "api_key=", "token=", "x-emby-token=" };
-  for (const char *p = text; *p && n < sizeof out - 8; ) {
+  for (const char *p = text; *p && n < sizeof out - 20; ) {
     int hit = 0;
     for (unsigned k = 0; k < sizeof keys / sizeof *keys && !hit; k++)
       if (!strncasecmp(p, keys[k], strlen(keys[k]))) {
         size_t l = strlen(keys[k]); memcpy(out + n, p, l); n += l; p += l;
+        if (*p == '"') out[n++] = *p++;   // Token="...", as in the login header
         while (*p && !strchr("&'\" \n,", *p)) p++;
         memcpy(out + n, "…", strlen("…")); n += strlen("…"); hit = 1;
       }
@@ -419,7 +422,7 @@ void player_open(const char *path, double start, int again) {
   char opt[96]; snprintf(opt, sizeof opt, "start=%.1f,pause=%s%s", start > 0 ? start : 0, again ? "yes" : "no", strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60");
   if (!again) keep_sid = keep_aid = -1;
   player_apply_settings();
-  if (loaded && !stopping) replaced++;   // the open one ends with STOP first (after a stop, that end is the stop's)
+  if (loaded) replaced++;   // the open one ends first, also when it was just stopped
   const char *v[] = { "loadfile", path, "replace", "-1", opt, NULL };   // -1: the playlist index, mpv 0.38 and later
   mpv_command_async(mpv, 0, v);
   o.pause = again;
@@ -467,7 +470,7 @@ int player_handle(SDL_Event *e) {
     if (me->event_id == MPV_EVENT_END_FILE) {
       mpv_event_end_file *ef = me->data;
       loaded = 0;
-      if (ef->reason == MPV_END_FILE_REASON_STOP && replaced) { replaced--; fprintf(stderr, "end of file: the old stream, replaced\n"); }
+      if (replaced) { replaced--; fprintf(stderr, "end of file: the old stream, replaced\n"); }
       else if (ef->reason == MPV_END_FILE_REASON_STOP && stopping) stopping = 0;
       else if (active && ef->reason != MPV_END_FILE_REASON_REDIRECT) {
         int early = ef->reason == MPV_END_FILE_REASON_EOF && last_dur > 0 && last_pos < last_dur - 20;
@@ -517,6 +520,7 @@ static void hold(const KinoDirect *p) {
 void player_drop(void) {
   for (int i = 0; i < 3; i++) hold(NULL);
   gpu_forget(); direct = 0;
+  if (tex) { SDL_DestroyTexture(tex); tex = NULL; }   // a copied picture too: the next film started with it
 }
 // The picture straight from the video engine to the GPU, with the subtitles (w x h) as a layer of their own. 0: not this one.
 static int frame_direct(int w, int h) {

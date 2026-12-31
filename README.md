@@ -19,6 +19,7 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Library view:** Options → Device shows films and series as a list with an info card instead of covers, on the SD card and in Jellyfin.
 - **Covers from Jellyfin:** `tools/jellyfin-covers.py`, run on a computer, names the shows on the SD card as Jellyfin does and adds the covers of shows and seasons. Resume positions are kept.
 - **Jellyfin:** auto-discovers your server (or asks for its address when it can't find it) and signs in with Quick Connect. Supports Continue watching, Next up, cover grids, direct play or automatic transcoding, progress sync, Up next countdown, and Skip intro/recap/credits.
+- **Downloads:** press **R2** on a film or episode in Jellyfin to keep it on the SD card, in `Videos/Downloads`, with its cover and subtitles. It plays without Wi-Fi, and a download that breaks off goes on where it was. Kino has to be open; downloads wait while a film streams. What's still coming in is at the top of the Downloads folder. With ◀ ▶ you choose between **Original**, the file as it is, and **Small**: the server converts it to at most 720p, under 1 GB an hour. Films Kino can't play as they are (10-bit, HDR, 4K) come as Small.
 - **Scrubbing & battery:** press **▼** while playing to scrub, with a picture of where you'll land (decoded from the film, or Jellyfin's trickplay images when the server has them; up to 1080p). The controls also tell you what time the film will be over (if the handheld's clock is set) and how much battery is left.
 - **Audio & subtitles:** choose preferred audio and subtitle languages in Options, or press **▲** while playing to switch tracks on the fly. Renders embedded, external (`.srt`/`.ass`) and Jellyfin subtitles in Noto Sans across four sizes.
 - **Speaker sound:** Options → Audio: `Movie` or `Anime` make voices clearer and even out quiet and loud scenes on a small speaker. `Balanced` leaves the sound alone. On the H700, headphones, Bluetooth and USB sound are always left alone, and Kino says when the sound moves between them and the speaker.
@@ -26,6 +27,7 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), film brightness, contrast and deinterlacing.
 - **Night dim:** makes the screen darker than its lowest brightness, in three steps (**START**, or Options → Device).
 - **Recently played:** the last 3 films and episodes you played from `Videos`, in a list of their own under Jellyfin. Options → Device changes how many (up to 10), or turns it off.
+- **Sleep when paused** (H700): a film paused for 30 seconds, 1 minute (the default) or 1.5 minutes puts the handheld to sleep, not while it charges. The power button wakes it, with the film still paused. Options → Device changes the time, or turns it off.
 - **Hidden files:** Options → Device lists files and folders whose names start with a dot.
 - **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`); on H700 (`h700`) H.264 and 8-bit or 10-bit HEVC. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
 
@@ -74,7 +76,7 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 | **▲** | Move up | Audio & subtitle picker |
 | **▼** | Move down | Scrub progress bar (**A** to jump) |
 | **L1 / R1** | Page up / down | Cycle picture filter |
-| **L2 / R2** | | Cycle aspect mode |
+| **L2 / R2** | **R2**: download from Jellyfin, or delete a download | Cycle aspect mode |
 | **SELECT** (short press) | Sort the library | Toggle subtitles |
 | **START** | Night dim: off, low, medium, high | The same |
 | **MENU** (short press) | Quit | Quit (saves position) |
@@ -88,7 +90,9 @@ In Options, **L1 / R1** switch tabs and **X** opens the button guide.
 
 ## Troubleshooting
 
-**Jellyfin isn't found:** Kino asks the network for the server (UDP port 7359). Servers in Docker without host networking, on another subnet or VLAN, or with *Enable auto discovery* turned off in Networking don't answer. When nothing answers (or with **X Add server** on the Jellyfin row), Kino asks for the server's IP address and port instead (▲▼ change a digit, ◀▶ move, A connects) and remembers it. A name or an `https://` address can be set in `.userdata/<platform>/Kino/jellyfin.txt` on the SD card, e.g. `server=https://jellyfin.example.com` (a bare `server=192.168.1.20` gets `http://` and port `8096`).
+**Jellyfin isn't found:** Kino asks the network for the server (UDP port 7359). Servers in Docker without host networking, on another subnet or VLAN, or with *Enable auto discovery* turned off in Networking don't answer. When nothing answers (or with **X Add server** on the Jellyfin row), Kino asks for the server's IP address and port instead (▲▼ change a digit, ◀▶ move, A connects) and remembers it. A name can be set in `.userdata/<platform>/Kino/jellyfin.txt` on the SD card, e.g. `server=http://jellyfin.lan:8096` (a bare `server=192.168.1.20` gets `http://` and port `8096`).
+
+**Logging in safely:** Kino has no `https://` yet, so films and the login travel unencrypted: use it on a network you trust, or through a VPN. The login is stored as plain text in `jellyfin.txt`: if you lose the card, remove the device in Jellyfin's dashboard. Before approving a code, check that the address under it is your server's.
 
 Open an [issue](https://github.com/evolver79/nextui-kino-pak/issues) and attach `.userdata/<platform>/logs/Kino.txt` (or `Kino.prev.txt` from the previous run). Jellyfin API keys are automatically redacted from logs.
 

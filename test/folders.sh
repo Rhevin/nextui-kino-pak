@@ -4,7 +4,7 @@ set -e
 cd "$(dirname "$0")/.."
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 { printf '#include <%s>\n' ctype.h dirent.h stdio.h stdlib.h string.h strings.h sys/stat.h
-  sed -n '/^static int natcmp/,/^}/p;/^static int first_in/,/^}/p;/^static int name_year/,/^}/p' src/main.c > "$T/f.c"
+  sed -n '/^static int natcmp/,/^}/p;/^static int is_folder/,/^}/p;/^static int first_in/,/^}/p;/^static int name_year/,/^}/p' src/main.c > "$T/f.c"
   echo 'static int skipped(const char *n) { return n[0] == 46; }'
   echo 'static int is_video(const char *n) { return !!strstr(n, ".mkv"); }'
   cat "$T/f.c"; cat <<'C'
