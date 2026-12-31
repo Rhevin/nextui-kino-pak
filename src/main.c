@@ -32,11 +32,13 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT, SCR_DOWNLOAD };
 enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SOUND, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
-       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, O_LIST, O_PAUSESLEEP, NOPT };   // Ground light: settings.txt only
+       O_LIST, O_RECENT, O_HIDDEN, O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_PAUSESLEEP, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
-#define NTABS 4
-static const char *TAB_NAMES[NTABS] = { "Picture", "Audio", "Subtitles", "Brick" };
-static const int TAB_FIRST[NTABS + 1] = { O_ASPECT, O_ATRACK, O_SUBS, O_HWDEC, NOPT };
+#define NTABS 5
+static const char *TAB_NAMES[NTABS] = { "Picture", "Audio", "Subs", "Library", "Brick" };
+static const int TAB_FIRST[NTABS + 1] = { O_ASPECT, O_ATRACK, O_SUBS, O_LIST, O_HWDEC, NOPT };
+static int h700(void) { const char *p = getenv("PLATFORM"); return p && !strcmp(p, "h700"); }
+static int opt_end(int t) { return TAB_FIRST[t + 1] - (t == NTABS - 1 && !h700()); }   // the last option is for the H700 only
 static int opt_tab(int o) { int t = 0; while (t + 1 < NTABS && o >= TAB_FIRST[t + 1]) t++; return t; }
 #define ROWS ((DOT_CONTENT_BOTTOM - 96 + 12) / (DOT_ROW_H + 12))   // list rows: Brick/RG35XX/RG34XX 5, Smart Pro 4, CubeXX 7
 #define ROWS_MAX 8                    // for arrays: ROWS is at most this
@@ -144,6 +146,7 @@ static int list_fails, list_back; static Uint32 list_at;   // the level's list: 
 static JfItem *job_items;
 static char job_id[40], job_type[32], jf_code[16], jf_server[256], connect_msg[160];
 static Uint32 next_poll;
+static int jf_again;   // the handheld slept during this film: it opens paused
 // Typing the server's address when discovery finds nothing: 12 digits of IPv4 (three a part) and 5 of the port,
 // changed with UP/DOWN and walked with LEFT/RIGHT. A name goes in jellyfin.txt by hand.
 #define ADDR_N 17
@@ -165,7 +168,6 @@ static int addr_part(int i) {   // 0-3 the address, 4 the port
   return v;
 }
 static int jf_play_from_start, jf_transcoded;
-static int jf_again;   // the device slept during this film: it opens paused
 static char jf_play_url[1400];
 static int shots_mode;
 // Poster grid (Jellyfin films and series): 2 rows of covers (3 on the CubeXX's tall 1:1 screen), 5 x 2 on the Brick /
@@ -393,7 +395,6 @@ static const char *cover_of(int i) {   // a picture next to the film, else frame
   return it->cover;
 }
 
-static int h700(void) { const char *p = getenv("PLATFORM"); return p && !strcmp(p, "h700"); }
 static int library(void) { return jf_mode ? jf_grid : local_grid; }   // films and series: covers, or a list if Options says so
 static int grid_mode(void) { return library() && !settings.list; }
 static int in_grid(void) { return grid_mode() && nitems && !(jf_mode && jf_loading); }
@@ -705,7 +706,7 @@ static void stream_lost(const char *how);
 static void job_finished(void) {
   SDL_WaitThread(job_th, NULL); job_th = NULL;
   if (job_kind == J_CONNECT) {
-    if (job_result == 1) { addr_edit = 0; snprintf(connect_msg, sizeof connect_msg, "Is this your server? %s", jf_server); next_poll = SDL_GetTicks() + 2000; }
+    if (job_result == 1) { addr_edit = 0; snprintf(connect_msg, sizeof connect_msg, "Your server? %s", jf_server); next_poll = SDL_GetTicks() + 2000; }
     else if (job_result == -2) {   // nobody answered the LAN: ask for the address
       addr_fill(); addr_edit = 1;
       snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered.");
@@ -725,11 +726,12 @@ static void job_finished(void) {
     const char *su, *st, *sl;
     for (int i = 0; jf_subtitle(i, &su, &st, &sl); i++) player_add_sub(su, st, sl);
     double start = jf_play_from_start ? 0 : playing_jf.pos;
-    if (lost_tries && !job_result) {   // reconnecting and the server didn't answer: no point opening the film and waiting
+    if ((lost_tries || jf_again) && !job_result) {   // reconnecting and the server didn't answer: no point opening the film and waiting
       player_close(); stream_lost("server didn't answer"); return;
     }
     { char w[120]; wifi_describe(w, sizeof w); net_log(NULL, "Wi-Fi: %s", w); }
     net_log(NULL, "open at %.0f s, %s", start, job_result == 2 ? "transcoded" : job_result == 1 ? "direct" : "server didn't answer");
+    if (jf_again) { net_stalls = 0; net_drops0 = wifi_drops(); }   // the sleep took the Wi-Fi down: it isn't a bad link
     player_open(playing, start, jf_again);
     { char u[1400]; jf_stream_url(&playing_jf, u, sizeof u); preview_source(u, playing_jf.id); }   // the original, for scrubbing
     wifi_power_save(0);
@@ -1106,16 +1108,16 @@ static void draw_detail(void) {
     int l = it->recent ? 0 : year ? snprintf(buf, sizeof buf, "%d · ", year) : snprintf(buf, sizeof buf, "Folder · ");
     snprintf(buf + l, sizeof buf - l, it->recent ? "Last %d played" : folder_count == 1 ? "1 item" : "%d items", folder_count);
     dot_text(dot, DOT_LABEL_T, buf, 70, ty + 54, DOT_LABEL, DOT_LEFT, 360);
-    MediaInfo fi;
-    if (*folder_first && media_info(folder_first, &fi)) {
-      size_codec(&fi, buf, sizeof buf);
-      dot_text(dot, DOT_LABEL_T, buf, 70, ty + 96, DOT_LABEL, DOT_LEFT, 360);
-    }
     int pct, left = !it->recent && in_downloads(path) ? dl_left(&pct) : 0;
     if (left) {
       snprintf(buf, sizeof buf, left == 1 ? "1 download left" : "%d downloads left", left);
       dot_text(dot, DOT_BODY_S, buf, 70, 462 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
       if (pct >= 0) dot_progress(dot, 70, 578 - DY, 360, pct / 100.f, 0);
+    }
+    MediaInfo fi;
+    if (!left && *folder_first && media_info(folder_first, &fi)) {
+      size_codec(&fi, buf, sizeof buf);
+      dot_text(dot, DOT_LABEL_T, buf, 70, ty + 96, DOT_LABEL, DOT_LEFT, 360);
     }
     return;
   }
@@ -1245,7 +1247,7 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
       if (dl_get(f->dl, &d) == DL_RUN && (dl_time(&d, left, sizeof left), *left)) { size_t l = strlen(lab); snprintf(lab + l, sizeof lab - l, " · %s left", left); }
     } else if (f->virt) snprintf(lab, sizeof lab, jf_offline() ? "No Wi-Fi" : "Server");
     else if (f->recent) snprintf(lab, sizeof lab, "Last %d played", folder_count);
-    else if (folder) snprintf(lab, sizeof lab, folder_count == 1 ? "%s%s%s1 item" : "%s%s%s%d items", *yr || *res ? yr : "Folder · ", res, *res ? " · " : "", folder_count);
+    else if (folder) snprintf(lab, sizeof lab, folder_count == 1 ? "%s1 item" : "%s%d items", *yr ? yr : "Folder · ", folder_count);   // size and codec are in the list's card: here they'd leave no room for the name
     else {
       snprintf(lab, sizeof lab, "%s%s%s%s", yr, len, *len && *res ? " · " : "", res);
       if (*yr && !*len && !*res) lab[strlen(lab) - strlen(" · ")] = 0;   // the year alone, until the facts are in
@@ -1396,12 +1398,11 @@ static void browse_row(void *ud, int i, int y, int sel) {
     else if (st == RES_PARTIAL && dur > 0) snprintf(meta, sizeof meta, "%d%%", (int)(100 * pos / dur));
     else if (media_info(path, &mi) && mi.duration > 0) fmt_time(mi.duration, meta, sizeof meta);
   }
-  if (items[i].dir && !jf_mode) {
+  if (!jf_mode && (items[i].dir || *items[i].dl)) {
     snprintf(title, sizeof title, "%s", items[i].name);
-    int year = items[i].virt ? 0 : name_year(title); if (year) snprintf(meta, sizeof meta, "%d", year);
+    int year = items[i].virt || *items[i].dl ? 0 : name_year(title); if (year) snprintf(meta, sizeof meta, "%d", year);
   }
-  int off = items[i].virt && jf_offline(), soon = !jf_mode && *items[i].dl;
-  if (soon) snprintf(title, sizeof title, "%s", items[i].name);
+  int off = items[i].virt && jf_offline();
   if (off) snprintf(meta, sizeof meta, "NO WI-FI");
   else if (!jf_mode && items[i].dir && !items[i].recent && (item_path(i, path, sizeof path), in_downloads(path))) { int pct, left = dl_left(&pct); if (pct >= 0) snprintf(meta, sizeof meta, "▼ %d%%", pct); else if (left) snprintf(meta, sizeof meta, "▼ %d", left); }
   int icon = items[i].virt ? DOT_I_TV : jf_mode && !strcmp(jitems[i].type, "Special") ? DOT_I_PLAY : items[i].dir ? DOT_I_FOLDER : DOT_I_FILM;
@@ -1674,7 +1675,7 @@ static void net_watch(void) {
   static int drops_seen; int d = wifi_drops() - net_drops0;
   if (d > 0 && d != drops_seen) net_log(NULL, "Wi-Fi link dropped (%d this film)", d);
   drops_seen = d;
-  if (net_poor) return;
+  if (net_poor || jf_again) return;   // just woken: a slow start says nothing about the Wi-Fi
   int dropped = d > 0;
   if (net_stalls < 2 && !dropped && !lost_tries) return;
   net_poor = 1;
@@ -1699,6 +1700,7 @@ static int busy_now(char *label, size_t ln, char *value, size_t vn) {
   const char *wifi = wifi_state() == WIFI_OFF ? "No Wi-Fi" : wifi_state() == WIFI_WEAK ? "Weak Wi-Fi" :
                      net_poor ? "Wi-Fi too slow" : NULL;
   snprintf(value, vn, "%s", jf_playing && wifi ? wifi : playing_title);
+  if (jf_again && !lost_tries && jf_playing && (retry_at || job_th)) { snprintf(label, ln, "WAKING UP"); return 1; }
   if (lost_tries) { snprintf(label, ln, "RECONNECTING %d OF %d", lost_tries, LOST_TRIES); return 1; }
   if (jf_playing && job_th && job_kind == J_PLAY) {
     if (sound_change) { snprintf(label, ln, "CHANGING THE SOUND"); return 1; }
@@ -1726,6 +1728,7 @@ static const char *DEINTS[NDEINT] = { "AUTO", "ON", "OFF" };
 static void draw_tabs(DotSwitch *sw, const char *const *names, int n, int active) {
   int seg = 0;
   for (int i = 0; i < n; i++) { int w = dot_text_w(dot, DOT_CHIP_T, names[i]) + 48; if (w > seg) seg = w; }
+  if (seg > (DOT_W - DOT_MARGIN - 276) / n) seg = (DOT_W - DOT_MARGIN - 276) / n;   // five tabs on the Brick: closer, clear of the title
   dot_switch(dot, sw, DOT_W - DOT_MARGIN - seg * n, 28, seg * n, names, n, active, 0);
 }
 
@@ -1871,20 +1874,21 @@ static void draw_options(void) {
     const char *l1 = lang_label(settings.prefer1), *l2 = lang_label(settings.prefer2);
     dot_opt(dot, x, y + 2 * P, cw, "Prefer", l1 ? l1 : "FILM'S OWN", f[O_PREFER]);
     dot_opt(dot, x, y + 3 * P, cw, "Then", l2 ? l2 : "NONE", f[O_PREFER2] | (*settings.prefer1 ? 0 : DOT_OFF));
+  } else if (tab == 3) {   // what the lists show, and how
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(3 * P - 8) - 46, NULL);
+    char rec[8] = "OFF"; if (settings.recent) snprintf(rec, sizeof rec, "%d", settings.recent);
+    dot_opt(dot, x, y, cw, "Library view", settings.list ? "LIST" : "COVERS", f[O_LIST]);
+    dot_opt(dot, x, y + P, cw, "Recently played", rec, f[O_RECENT]);
+    dot_opt_toggle(dot, x, y + 2 * P, cw, "Hidden files", settings.hidden, f[O_HIDDEN]);
   } else {
-    if (P > (DOT_DOCK_Y - 184) / 8) P = (DOT_DOCK_Y - 184) / 8;   // eight rows: closer where they would reach the dock
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(8 * P - 8) - 46, NULL);
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h((opt_end(tab) - TAB_FIRST[tab]) * P - 8) - 46, NULL);
     dot_opt_toggle(dot, x, y, cw, "Hardware decoding", settings.hwdec, f[O_HWDEC]);
     dot_opt(dot, x, y + P, cw, "Jellyfin quality", QUALITY_NAMES[settings.quality], f[O_QUALITY]);
     dot_opt_toggle(dot, x, y + 2 * P, cw, "Play next episode", settings.autonext, f[O_AUTONEXT]);
     static const char *DIMS[NDIM] = { "OFF", "LOW", "MEDIUM", "HIGH" };
     dot_opt(dot, x, y + 3 * P, cw, "Night dim", DIMS[settings.dim], f[O_DIM]);
-    dot_opt_toggle(dot, x, y + 4 * P, cw, "Hidden files", settings.hidden, f[O_HIDDEN]);
-    char rec[8] = "OFF"; if (settings.recent) snprintf(rec, sizeof rec, "%d", settings.recent);
-    dot_opt(dot, x, y + 5 * P, cw, "Recently played", rec, f[O_RECENT]);
-    dot_opt(dot, x, y + 6 * P, cw, "Library view", settings.list ? "LIST" : "COVERS", f[O_LIST]);
     static const char *SLEEPS[PAUSESLEEP_MAX + 1] = { "OFF", "30 SEC", "1 MIN", "1.5 MIN" };
-    dot_opt(dot, x, y + 7 * P, cw, "Sleep when paused", h700() ? SLEEPS[settings.pausesleep] : "OFF", f[O_PAUSESLEEP] | (h700() ? 0 : DOT_OFF));
+    if (h700()) dot_opt(dot, x, y + 4 * P, cw, "Sleep when paused", SLEEPS[settings.pausesleep], f[O_PAUSESLEEP]);
   }
   DotHint h[] = { { "<>", "Change" }, { "L1 R1", "Section" }, { "X", "Buttons" }, { "B", "Close" } };   // A changes too
   dot_dock(dot, h, 4);
@@ -1937,8 +1941,8 @@ static void draw_connect(void) {   // Quick Connect: the code in dots, approved 
 }
 
 // The buttons, shown on the first start and from Options (X).
-static const DotHint HELP_BROWSE[] = { { "A", "Open, play, resume" }, { "X", "Play from the start" }, { "B", "Back" },
-  { "L1 R1", "A page up or down" }, { "R2", "Download" }, { "SELECT", "Sort the library" }, { "START", "Night dim" }, { "Y", "Options" }, { "MENU", "Quit" } };
+static const DotHint HELP_BROWSE[] = { { "A", "Open, play" }, { "X", "Play from start" }, { "B", "Back" }, { "L1 R1", "Page up, down" },
+  { "R2", "Download" }, { "SELECT", "Sort library" }, { "Y", "Options" }, { "MENU", "Quit" } };
 static const DotHint HELP_PLAY[] = { { "A", "Pause" }, { "<>", "10 s back, on" }, { "UP", "Audio, subtitles" }, { "DOWN", "Scrub, A jumps" },
   { "L1 R1", "Picture filter" }, { "L2 R2", "Aspect" }, { "SELECT", "Subtitles on, off" }, { "START", "Night dim" }, { "B", "Stop, keep place" } };   // two columns: short
 
@@ -2271,8 +2275,10 @@ static void change_option(int dir) {
       settings.sound = (settings.sound + NSOUND + dir) % NSOUND; break;
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
-    case O_LIST: settings.list = !settings.list; set_cursor(cursor); break;   // the same film, scrolled into view
-    case O_PAUSESLEEP: if (h700()) settings.pausesleep = (settings.pausesleep + PAUSESLEEP_MAX + 1 + dir) % (PAUSESLEEP_MAX + 1); break;
+    case O_LIST: settings.list = !settings.list; set_cursor(cursor);   // the same film, scrolled into view
+      if (player_active()) { media_want(NULL, NULL, 0); media_want_posters(NULL, 0); }   // as in play()
+      break;
+    case O_PAUSESLEEP: settings.pausesleep = (settings.pausesleep + PAUSESLEEP_MAX + 1 + dir) % (PAUSESLEEP_MAX + 1); break;
     case O_RECENT:
       settings.recent = (settings.recent + RECENT_MAX + 1 + dir) % (RECENT_MAX + 1);
       if (!jf_mode && !player_active()) relist();   // while a film plays: when it stops
@@ -2359,7 +2365,7 @@ static void on_button(int b) {
     switch (b) {
       case BTN_X: help_back = SCR_OPTIONS; help_tab = opt_back == SCR_PLAY; screen = SCR_HELP; break;
       case BTN_UP: case BTN_DOWN: {   // within the tab, round
-        int t = opt_tab(opt_sel), a = TAB_FIRST[t], n = TAB_FIRST[t + 1] - a;
+        int t = opt_tab(opt_sel), a = TAB_FIRST[t], n = opt_end(t) - a;
         opt_sel = a + (opt_sel - a + n + (b == BTN_UP ? -1 : 1)) % n; break;
       }
       case BTN_L1: case BTN_R1: opt_sel = TAB_FIRST[(opt_tab(opt_sel) + NTABS + (b == BTN_L1 ? -1 : 1)) % NTABS]; break;
@@ -2568,14 +2574,14 @@ static void shots(const char *out) {
   close_options(); stop(0); shot(out, "browse-toast");
   toast_until = 0; open_options(); opt_sel = O_ASPECT; shot(out, "options");
   opt_sel = O_SUBS; settings.subsize = SUBSIZE_L; shot(out, "options-subsize"); settings.subsize = SUBSIZE_M;
-  opt_sel = O_HWDEC; shot(out, "options-brick");
+  opt_sel = O_HWDEC; shot(out, "options-brick"); opt_sel = O_LIST; shot(out, "options-library");
   opt_sel = O_APREFER; snprintf(settings.aprefer1, 4, "nor"); snprintf(settings.aprefer2, 4, "eng"); shot(out, "options-audio");
   settings.aprefer1[0] = settings.aprefer2[0] = 0;
   on_button(BTN_X); shot(out, "help-from-options"); on_button(BTN_B);
   help_back = SCR_BROWSE; help_tab = 0; screen = SCR_HELP; shot(out, "help-first-start");
   help_tab = 1; shot(out, "help-playing"); help_tab = 0; screen = SCR_OPTIONS;
   screen = SCR_CONNECT; snprintf(jf_code, sizeof jf_code, "722223");
-  snprintf(connect_msg, sizeof connect_msg, "Is this your server? http://192.168.1.20:8096"); shot(out, "jellyfin-connect");
+  snprintf(connect_msg, sizeof connect_msg, "Your server? http://192.168.1.20:8096"); shot(out, "jellyfin-connect");
   jf_code[0] = 0; addr_fill(); addr_edit = 1;
   snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered."); snprintf(connect_sub, sizeof connect_sub, "Type its address instead:");
   shot(out, "jellyfin-address"); addr_edit = 0;
@@ -2707,8 +2713,8 @@ static void go_to_sleep(int lid) {
   }
   lid_screen(1);
   fprintf(stderr, lid ? "lid: open\n" : "sleep: awake\n");
-  if (closed && jf_playing) {   // the Wi-Fi takes about 5 s to come back; then as for a stream that broke off
-    jf_again = 1; lost_tries = 1; retry_at = SDL_GetTicks() + 5000;
+  if (closed && jf_playing) {   // the Wi-Fi takes about 5 s to come back
+    jf_again = 1; lost_tries = 0; retry_at = SDL_GetTicks() + 5000;
   } else if (closed) { player_open(playing, player_pos(), 1); preview_source(playing, NULL); }
   if (screen == SCR_NEXT) next_at += SDL_GetTicks() - t0;   // the countdown stood still
   awake_at = SDL_GetTicks(); overlay_until = awake_at + DOT_AUTOHIDE_MS;
@@ -2781,7 +2787,7 @@ int main(int argc, char **argv) {
   const char *plat = getenv("PLATFORM");
   SDL_DisplayMode dm;
   int phys_brick = SDL_GetCurrentDisplayMode(0, &dm) == 0 && ((dm.w == 1024 && dm.h == 768) || (dm.w == 768 && dm.h == 1024));
-  if (W != 1024 || H != 768 || (plat && strcmp(plat, "tg5040")) || (!shots_dir && !phys_brick)) TAB_NAMES[3] = "Device";
+  if (W != 1024 || H != 768 || (plat && strcmp(plat, "tg5040")) || (!shots_dir && !phys_brick)) TAB_NAMES[NTABS - 1] = "Device";
   SDL_Window *win = SDL_CreateWindow("Kino", 0, 0, W, H, shots_dir ? 0 : SDL_WINDOW_FULLSCREEN);
   ren = SDL_CreateRenderer(win, -1, shots_dir ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
@@ -2907,12 +2913,14 @@ int main(int argc, char **argv) {
         next_leave = 0;
         if (next_go) start_next(); else { next_kind = 0; screen = SCR_BROWSE; }
       }
-      if (player_active() && !player_paused() && player_buffering() < 0) jf_again = 0;
+      if (jf_again && !retry_at && !job_th && player_active() && player_duration() > 0) {   // open again
+        lost_tries = 0; if (!player_paused() && player_buffering() < 0) jf_again = 0;
+      }
       static Uint32 lid_at;
       if (SDL_GetTicks() - lid_at > 250) {
         Uint32 volume_at = volume_buttons(NULL), rest = SDL_GetTicks() - (volume_at > awake_at ? volume_at : awake_at);
-        int lid = lid_shut(), paused = h700() && settings.pausesleep && screen == SCR_PLAY && player_active() && player_paused() && !job_th &&
-                                       held < 0 && rest >= settings.pausesleep * 30000u && !lid_charging();
+        int pct, lid = lid_shut(), paused = h700() && settings.pausesleep && screen == SCR_PLAY && player_active() && player_paused() && !job_th &&
+                                       held < 0 && rest >= settings.pausesleep * 30000u && !lid_charging() && !lid_hdmi() && (dl_left(&pct), pct < 0);
         if (lid || paused) { go_to_sleep(lid); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP); }
         lid_at = SDL_GetTicks();
       }
