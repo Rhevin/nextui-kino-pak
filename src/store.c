@@ -122,7 +122,8 @@ void store_save(void) {
   snprintf(p, sizeof p, "%s/resume.txt", user); snprintf(tmp, sizeof tmp, "%s.tmp", p);
   FILE *f = fopen(tmp, "w"); if (!f) return;
   for (int i = 0; i < nres; i++) fprintf(f, "%.1f\t%.1f\t%s\n", res[i].pos, res[i].dur, res[i].path);
-  fclose(f);
+  int bad = ferror(f);
+  if (fclose(f) || bad) { remove(tmp); return; }   // the card is full: the old places stay
   rename(tmp, p);
   dirty = 0;
 }
