@@ -142,7 +142,7 @@ static JfItem *job_items;
 static char job_id[40], job_type[32], jf_code[16], jf_server[256], connect_msg[160];
 static Uint32 next_poll;
 // Typing the server's address when discovery finds nothing: 12 digits of IPv4 (three a part) and 5 of the port,
-// changed with UP/DOWN and walked with LEFT/RIGHT. A name or an https:// address goes in jellyfin.txt by hand.
+// changed with UP/DOWN and walked with LEFT/RIGHT. A name goes in jellyfin.txt by hand.
 #define ADDR_N 17
 static int addr_edit, addr_cur, connect_manual;
 static char addr_d[ADDR_N + 1], connect_sub[160];
@@ -650,7 +650,7 @@ static void stream_lost(const char *how);
 static void job_finished(void) {
   SDL_WaitThread(job_th, NULL); job_th = NULL;
   if (job_kind == J_CONNECT) {
-    if (job_result == 1) { addr_edit = 0; snprintf(connect_msg, sizeof connect_msg, "%s", jf_server); next_poll = SDL_GetTicks() + 2000; }
+    if (job_result == 1) { addr_edit = 0; snprintf(connect_msg, sizeof connect_msg, "Your server? %s", jf_server); next_poll = SDL_GetTicks() + 2000; }
     else if (job_result == -2) {   // nobody answered the LAN: ask for the address
       addr_fill(); addr_edit = 1;
       snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered.");
@@ -1806,7 +1806,7 @@ static void draw_connect(void) {   // Quick Connect: the code in dots, approved 
       }
       dot_text(dot, DOT_BODY_S, job_th ? "Trying it…" : "Up and down change a digit, left and right move.", 70, y + 268,
                DOT_LABEL, DOT_LEFT, CW - 60);
-      dot_text(dot, DOT_BODY_S, "A name or an https:// address can go in Kino/jellyfin.txt.", 70, y + 306, DOT_DIM, DOT_LEFT, CW - 60);
+      dot_text(dot, DOT_BODY_S, "A name instead of numbers can go in Kino/jellyfin.txt.", 70, y + 306, DOT_DIM, DOT_LEFT, CW - 60);
     }
   }
   DotHint h[3]; int n = 0;
@@ -2450,7 +2450,7 @@ static void shots(const char *out) {
   help_back = SCR_BROWSE; help_tab = 0; screen = SCR_HELP; shot(out, "help-first-start");
   help_tab = 1; shot(out, "help-playing"); help_tab = 0; screen = SCR_OPTIONS;
   screen = SCR_CONNECT; snprintf(jf_code, sizeof jf_code, "722223");
-  snprintf(connect_msg, sizeof connect_msg, "http://192.168.1.20:8096"); shot(out, "jellyfin-connect");
+  snprintf(connect_msg, sizeof connect_msg, "Your server? http://192.168.1.20:8096"); shot(out, "jellyfin-connect");
   jf_code[0] = 0; addr_fill(); addr_edit = 1;
   snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered."); snprintf(connect_sub, sizeof connect_sub, "Type its address instead:");
   shot(out, "jellyfin-address"); addr_edit = 0;
