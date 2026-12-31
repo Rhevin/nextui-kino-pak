@@ -281,11 +281,12 @@ static void crop_update(const unsigned char *px, int pitch, int w, int h) {
 static void log_redacted(const char *prefix, const char *text) {
   char out[2048]; size_t n = 0;
   static const char *keys[] = { "apikey=", "api_key=", "token=", "x-emby-token=" };
-  for (const char *p = text; *p && n < sizeof out - 8; ) {
+  for (const char *p = text; *p && n < sizeof out - 20; ) {
     int hit = 0;
     for (unsigned k = 0; k < sizeof keys / sizeof *keys && !hit; k++)
       if (!strncasecmp(p, keys[k], strlen(keys[k]))) {
         size_t l = strlen(keys[k]); memcpy(out + n, p, l); n += l; p += l;
+        if (*p == '"') out[n++] = *p++;   // Token="...", as in the login header
         while (*p && !strchr("&'\" \n,", *p)) p++;
         memcpy(out + n, "…", strlen("…")); n += strlen("…"); hit = 1;
       }

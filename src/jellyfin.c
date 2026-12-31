@@ -116,6 +116,7 @@ static char *http(const char *method, const char *path, const char *body, int *e
   size_t len = 0, cap = 8192;
   char *out = malloc(cap);
   for (;;) {
+    if (len > 32 << 20) { free(out); avio_closep(&io); if (err) *err = AVERROR_INVALIDDATA; return NULL; }   // no real answer is that long
     if (len + 4096 + 1 > cap) out = realloc(out, cap *= 2);
     int got = avio_read(io, (unsigned char *)out + len, 4096);
     if (got <= 0) break;
@@ -304,6 +305,7 @@ void jf_trickplay_load(const char *item_id) {
     tp.w = (int)jnum(pick, "Width"); tp.h = (int)jnum(pick, "Height");
     tp.cols = (int)jnum(pick, "TileWidth"); tp.rows = (int)jnum(pick, "TileHeight");
     tp.interval = (int)jnum(pick, "Interval"); tp.count = (int)jnum(pick, "ThumbnailCount");
+    if (tp.w < 1 || tp.w > 4096 || tp.h < 1 || tp.h > 4096 || tp.cols < 1 || tp.cols > 100 || tp.rows < 1 || tp.rows > 100 || tp.interval < 1) tp.count = 0;
   }
   cJSON_Delete(j);
 }
