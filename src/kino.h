@@ -68,9 +68,11 @@ typedef struct {
   int dlorig;                                // downloads: 1 the original file, 0 made small (the last choice)
   int dim;                                   // DIM_*: darker than the screen's lowest brightness (START)
   int hidden;                                // list files and folders whose names start with a dot
+  int pausesleep;                            // sleep after this many half minutes paused, 0: never (H700)
   int recent;                                // how many films "Recently played" lists, 0: no such row
 } Settings;
 #define RECENT_MAX 10
+#define PAUSESLEEP_MAX 3
 enum { DIM_OFF, DIM_LOW, DIM_MEDIUM, DIM_HIGH, NDIM };
 extern const char *DIM_NAMES[NDIM];
 enum { SUBSIZE_S, SUBSIZE_M, SUBSIZE_L, SUBSIZE_XL, NSUBSIZE };
@@ -103,10 +105,15 @@ void wifi_describe(char *out, size_t n);   // the link for the log: node, channe
 int wifi_ip(unsigned char ip[4]);          // wlan0's IPv4 address; 0 when it has none
 void wifi_power_save(int on);              // off while a Jellyfin film plays: a sleeping radio misses the router's beacons
 
+// --- sleep.c: putting the H700 handhelds to sleep -------------------------------------------------------------------
+int sleep_charging(void);
+void sleep_now(void);                      // comes back when the handheld wakes
+
 // --- player.c: libmpv ---------------------------------------------------------------------------------------------
 int player_init(SDL_Renderer *r, int audio, const char *mpv_dir);   // mpv_dir: Kino.pak/mpv (fonts/: the subtitle font)
 void player_quit(void);
-void player_open(const char *path, double start);
+void player_open(const char *path, double start, int again);   // again: after player_suspend, paused, with the same tracks
+void player_suspend(void);                 // player_close, and waits until the sound card is free
 void player_add_sub(const char *url, const char *title, const char *lang);   // before player_open: loaded with the file
 void player_close(void);                   // stops; the caller saves the position first
 void player_drop(void);                    // lets go of the last picture

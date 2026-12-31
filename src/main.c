@@ -31,7 +31,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT, SCR_DOWNLOAD };
 enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
-       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, NOPT };   // Ground light: settings.txt only
+       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, O_PAUSESLEEP, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
 static const char *TAB_NAMES[NTABS] = { "Picture", "Audio", "Subtitles", "Brick" };
@@ -141,6 +141,7 @@ static int list_fails, list_back; static Uint32 list_at;   // the level's list: 
 static JfItem *job_items;
 static char job_id[40], job_type[32], jf_code[16], jf_server[256], connect_msg[160];
 static Uint32 next_poll;
+static int jf_again;   // the handheld slept during this film: it opens paused
 // Typing the server's address when discovery finds nothing: 12 digits of IPv4 (three a part) and 5 of the port,
 // changed with UP/DOWN and walked with LEFT/RIGHT. A name or an https:// address goes in jellyfin.txt by hand.
 #define ADDR_N 17
@@ -363,6 +364,7 @@ static const char *cover_of(int i) {   // a picture next to the film, else frame
 }
 
 static int grid_mode(void) { return jf_mode ? jf_grid : local_grid; }
+static int h700(void) { const char *p = getenv("PLATFORM"); return p && !strcmp(p, "h700"); }
 static int in_grid(void) { return grid_mode() && nitems && !(jf_mode && jf_loading); }
 static Uint32 awake_at;    // the last button press or new background: menus draw at full speed for a second after it
 static int title_scrolls;  // the last frame had a title that may be scrolling
@@ -675,7 +677,7 @@ static void job_finished(void) {
     }
     { char w[120]; wifi_describe(w, sizeof w); net_log(NULL, "Wi-Fi: %s", w); }
     net_log(NULL, "open at %.0f s, %s", start, job_result == 2 ? "transcoded" : job_result == 1 ? "direct" : "server didn't answer");
-    player_open(playing, start);
+    player_open(playing, start, jf_again);
     { char u[1400]; jf_stream_url(&playing_jf, u, sizeof u); preview_source(u, playing_jf.id); }   // the original, for scrubbing
     wifi_power_save(0);
     if (!lost_tries) jf_report(0, playing_jf.id, start, 0);
@@ -784,7 +786,7 @@ static int play_download(const JfItem *it, int from_start) {   // it's on the ca
   snprintf(playing, sizeof playing, "%s", d.path); jf_title(it);
   int st = store_resume(playing, &p, NULL);   // where it was left on this handheld, else the server's place
   if (st == RES_PARTIAL) pos = p;
-  player_open(playing, from_start ? 0 : pos);
+  player_open(playing, from_start ? 0 : pos, 0);
   preview_source(playing, NULL);
   opening = 1; screen = SCR_PLAY; on_bar = 0;
   overlay_until = SDL_GetTicks() + DOT_AUTOHIDE_MS; last_save = SDL_GetTicks();
@@ -793,7 +795,7 @@ static int play_download(const JfItem *it, int from_start) {   // it's on the ca
 static void play_jf(const JfItem *it, int from_start) {   // first ask the server how, on the worker
   if (job_th) return;
   if (play_download(it, from_start)) return;
-  playing_jf = *it; jf_playing = 1; jf_play_from_start = from_start;
+  playing_jf = *it; jf_playing = 1; jf_play_from_start = from_start; jf_again = 0;
   jf_audio_want = -1;   // a new film: its sound by Prefer (or the server's pick), not the last film's choice
   snprintf(jf_audio_prefer, sizeof jf_audio_prefer, "%s%s%s", settings.aprefer1, *settings.aprefer2 ? "," : "", settings.aprefer2);
   net_stalls = net_poor = net_was_buffering = 0; net_drops0 = wifi_drops(); net_t0 = SDL_GetTicks();
@@ -815,7 +817,7 @@ static void play(int i, int from_start) {
   title_of(items[i].name, playing_title, sizeof playing_title);
   double pos = 0;
   if (!from_start && store_resume(playing, &pos, NULL) != RES_PARTIAL) pos = 0;
-  player_open(playing, pos);
+  player_open(playing, pos, 0);
   preview_source(playing, NULL);
   opening = 1;
   screen = SCR_PLAY;
@@ -1756,7 +1758,8 @@ static void draw_options(void) {
     dot_opt(dot, x, y + 2 * P, cw, "Prefer", l1 ? l1 : "FILM'S OWN", f[O_PREFER]);
     dot_opt(dot, x, y + 3 * P, cw, "Then", l2 ? l2 : "NONE", f[O_PREFER2] | (*settings.prefer1 ? 0 : DOT_OFF));
   } else {
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(6 * P - 8) - 46, NULL);
+    if (P > (DOT_DOCK_Y - 184) / 7) P = (DOT_DOCK_Y - 184) / 7;   // seven rows: closer where they would reach the dock
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(7 * P - 8) - 46, NULL);
     dot_opt_toggle(dot, x, y, cw, "Hardware decoding", settings.hwdec, f[O_HWDEC]);
     dot_opt(dot, x, y + P, cw, "Jellyfin quality", QUALITY_NAMES[settings.quality], f[O_QUALITY]);
     dot_opt_toggle(dot, x, y + 2 * P, cw, "Play next episode", settings.autonext, f[O_AUTONEXT]);
@@ -1765,6 +1768,8 @@ static void draw_options(void) {
     dot_opt_toggle(dot, x, y + 4 * P, cw, "Hidden files", settings.hidden, f[O_HIDDEN]);
     char rec[8] = "OFF"; if (settings.recent) snprintf(rec, sizeof rec, "%d", settings.recent);
     dot_opt(dot, x, y + 5 * P, cw, "Recently played", rec, f[O_RECENT]);
+    static const char *SLEEPS[PAUSESLEEP_MAX + 1] = { "OFF", "30 SEC", "1 MIN", "1.5 MIN" };
+    dot_opt(dot, x, y + 6 * P, cw, "Sleep when paused", h700() ? SLEEPS[settings.pausesleep] : "OFF", f[O_PAUSESLEEP] | (h700() ? 0 : DOT_OFF));
   }
   DotHint h[] = { { "<>", "Change" }, { "L1 R1", "Section" }, { "X", "Buttons" }, { "B", "Close" } };   // A changes too
   dot_dock(dot, h, 4);
@@ -2149,6 +2154,7 @@ static void change_option(int dir) {
     }
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
+    case O_PAUSESLEEP: if (h700()) settings.pausesleep = (settings.pausesleep + PAUSESLEEP_MAX + 1 + dir) % (PAUSESLEEP_MAX + 1); break;
     case O_RECENT:
       settings.recent = (settings.recent + RECENT_MAX + 1 + dir) % (RECENT_MAX + 1);
       if (!jf_mode && !player_active()) relist();   // while a film plays: when it stops
@@ -2551,6 +2557,20 @@ static int tapped(Uint32 down_at) {
   return SDL_GetTicks() - down_at < 500 && !down && (!volume_at || volume_at < down_at);
 }
 
+// Paused for as long as Options says: the handheld sleeps, and wakes with the film paused where it was.
+static void go_to_sleep(void) {
+  loop_tick = 0;   // not stuck
+  save_position();
+  if (jf_playing) jf_report(1, playing_jf.id, player_pos(), 1);
+  fprintf(stderr, "sleep: paused\n");
+  player_suspend(); preview_source("", NULL);   // no file or connection open through the sleep
+  sleep_now();
+  fprintf(stderr, "sleep: awake\n");
+  if (jf_playing) { jf_again = 1; lost_tries = 1; retry_at = SDL_GetTicks() + 5000; }   // the Wi-Fi takes about 5 s to come back; then as for a stream that broke off
+  else { player_open(playing, player_pos(), 1); preview_source(playing, NULL); }
+  awake_at = SDL_GetTicks(); overlay_until = awake_at + DOT_AUTOHIDE_MS;
+}
+
 // Nothing on screen moves by itself: a menu or a paused film, a second after the last button.
 static int at_rest(int held) {
   Uint32 now = SDL_GetTicks();
@@ -2579,7 +2599,7 @@ static int bench(const char *file, double secs) {
     fprintf(stderr, "jellyfin: %s\n", how == 2 ? "transcoded" : how == 1 ? "direct" : "failed");
     file = url;
   }
-  player_open(file, 0);
+  player_open(file, 0, 0);
   long frames = 0; Uint32 t0 = 0; double c0 = 0;
   while (running) {
     SDL_Event e;
@@ -2741,6 +2761,13 @@ int main(int argc, char **argv) {
       if (screen == SCR_NEXT && next_leave && SDL_GetTicks() - next_leave >= DOT_OUT_MS && !job_th) {
         next_leave = 0;
         if (next_go) start_next(); else { next_kind = 0; screen = SCR_BROWSE; }
+      }
+      if (player_active() && !player_paused() && player_buffering() < 0) jf_again = 0;
+      if (h700() && settings.pausesleep && screen == SCR_PLAY && player_active() && player_paused() && !job_th && held < 0) {
+        Uint32 volume_at = volume_buttons(NULL); int pct;
+        if (SDL_GetTicks() - (volume_at > awake_at ? volume_at : awake_at) >= settings.pausesleep * 30000u && !sleep_charging() && (dl_left(&pct), pct < 0)) {
+          go_to_sleep(); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP);
+        }
       }
       volume_watch();
       int fresh = player_active() && player_frame();

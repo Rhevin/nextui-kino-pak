@@ -36,11 +36,17 @@ static struct { double pos, dur, cend, cdur; int wait, idle, pause, il; int64_t 
 // tracks there at load and compares the tags as they are, so "English" from Jellyfin never matched "eng").
 static struct { int id, forced; char code[4]; } st[32], at[16];   // subtitle and audio tracks
 static int nst, nat, sub_by_hand, audio_by_hand, aid_now;
+static int keep_sid = -1, keep_aid = -1;   // tracks chosen by hand before a sleep (0: off, -1: none), chosen again once they're listed
 static char last_aprefer[16] = "?";
 static char last_prefer[16] = "?";
 static void setp(const char *name, const char *v);
 static void pick_sub(void) {
   if (sub_by_hand || !nst) return;
+  for (int i = 0; keep_sid >= 0 && i < nst; i++)
+    if (!keep_sid || st[i].id == keep_sid) {
+      char id[16] = "no"; if (keep_sid) snprintf(id, sizeof id, "%d", keep_sid);
+      setp("sid", id); sub_by_hand = 1; return;
+    }
   if (!*settings.prefer1) return;   // the film's own choice
   const char *wants[2] = { settings.prefer1, settings.prefer2 };
   for (int w = 0; w < 2; w++) {
@@ -58,7 +64,13 @@ static void pick_sub(void) {
 }
 
 static void pick_audio(void) {   // the same for sound: Prefer, then Then; "" leaves it to the film
-  if (audio_by_hand || !nat || !*settings.aprefer1) return;
+  if (audio_by_hand || !nat) return;
+  for (int i = 0; keep_aid >= 0 && i < nat; i++)
+    if (!keep_aid || at[i].id == keep_aid) {
+      char id[16] = "no"; if (keep_aid) snprintf(id, sizeof id, "%d", keep_aid);
+      setp("aid", id); audio_by_hand = 1; return;
+    }
+  if (!*settings.aprefer1) return;
   const char *wants[2] = { settings.aprefer1, settings.aprefer2 };
   for (int w = 0; w < 2; w++) {
     if (!*wants[w]) continue;
@@ -312,6 +324,7 @@ int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   const char *plat = getenv("PLATFORM");
   mpv_set_option_string(mpv, "ao", !audio ? "null" : plat && !strcmp(plat, "h700") ? "alsa,sdl" : "sdl");
   mpv_set_option_string(mpv, "alsa-buffer-time", "400000");
+  mpv_set_option_string(mpv, "gapless-audio", "no");   // the sound card is closed when a film ends (player_suspend)
   mpv_set_option_string(mpv, "audio-channels", "stereo");   // the Brick has stereo only: 5.1 would fail to open
   mpv_set_option_string(mpv, "idle", "yes");
   mpv_set_option_string(mpv, "hwdec", "no");
@@ -400,13 +413,15 @@ void player_add_sub(const char *url, const char *title, const char *lang) {
   npend++;
 }
 
-void player_open(const char *path, double start) {
+void player_open(const char *path, double start, int again) {
   // From the card: with its read-ahead full, mpv would wake for every packet to top it up. It refills at 60 s left instead.
-  char opt[96]; snprintf(opt, sizeof opt, "start=%.1f,pause=no%s", start > 0 ? start : 0, strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60");
+  char opt[96]; snprintf(opt, sizeof opt, "start=%.1f,pause=%s%s", start > 0 ? start : 0, again ? "yes" : "no", strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60");
+  if (!again) keep_sid = keep_aid = -1;
   player_apply_settings();
   if (loaded) replaced++;   // the open one ends first, also when it was just stopped
   const char *v[] = { "loadfile", path, "replace", "-1", opt, NULL };   // -1: the playlist index, mpv 0.38 and later
   mpv_command_async(mpv, 0, v);
+  o.pause = again;
   o_reset();
   active = 1; stopping = 0; frames = 0; deint_checked = 0; crop_reset();
   nst = 0; sub_by_hand = 0;   // a new film: Kino chooses its subtitle again
@@ -536,6 +551,20 @@ int player_frame(void) {
   SDL_UnlockTexture(tex);
   mpv_render_context_report_swap(rctx);
   return 1;
+}
+
+// A sound card left open through a suspend hangs for about 10 s afterwards (NextUI closes it too), and the video engine
+// loses its power: everything is let go of first, and the film opened again after.
+void player_suspend(void) {
+  if (!active) return;
+  player_pos();   // keeps last_pos
+  if (sub_by_hand) keep_sid = strcmp(o.sid, "no") ? atoi(o.sid) : 0;
+  if (audio_by_hand) keep_aid = aid_now;
+  player_close();
+  player_drop();
+  SDL_Event e = { .type = ev_mpv };
+  for (int i = 0; i < 300 && loaded; i++) { SDL_Delay(10); player_handle(&e); }
+  if (loaded) fprintf(stderr, "sleep: the film didn't close in 3 s\n");
 }
 
 // The shape the frame is shown in: the film's own (fa), or the one 4:3, 16:9 or Stretch asks for.
