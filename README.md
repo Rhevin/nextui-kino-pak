@@ -11,12 +11,14 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 <img src="docs/screens/local-grid.png" width="49%" alt="Cover grid">
 <img src="docs/screens/playing.png" width="49%" alt="Playing with controls and subtitles">
 <img src="docs/screens/options.png" width="49%" alt="Options">
+<img src="docs/screens/library-covers.png" width="49%" alt="Videos as covers">
+<img src="docs/screens/library-list.png" width="49%" alt="Videos as a list">
 </p>
 
 ## Features
 
 - **SD card & cover grid:** browse folders and videos with thumbnails, runtime, codec and resume progress. Film folders display as a cover grid using local artwork (`Film.jpg`, `poster.jpg`, etc.) or extracted frames. Folders named `Title (2024)` show their year, and folders show the size and codec of their first video.
-- **Library view:** Options → Device shows films and series as a list with an info card instead of covers, on the SD card and in Jellyfin.
+- **Library view:** the Library tab in Options shows films and series as a list with an info card instead of covers, on the SD card and in Jellyfin.
 - **Covers from Jellyfin:** `tools/jellyfin-covers.py`, run on a computer, names the shows on the SD card as Jellyfin does and adds the covers of shows and seasons. Resume positions are kept.
 - **Jellyfin:** auto-discovers your server (or asks for its address when it can't find it) and signs in with Quick Connect. Supports Continue watching, Next up, cover grids, direct play or automatic transcoding, progress sync, Up next countdown, and Skip intro/recap/credits.
 - **Downloads:** press **R2** on a film or episode in Jellyfin to keep it on the SD card, in `Videos/Downloads`, with its cover and subtitles. It plays without Wi-Fi, and a download that breaks off goes on where it was. Kino has to be open; downloads wait while a film streams. What's still coming in is at the top of the Downloads folder. With ◀ ▶ you choose between **Original**, the file as it is, and **Small**: the server converts it to at most 720p, under 1 GB an hour. Films Kino can't play as they are (10-bit, HDR, 4K) come as Small.
@@ -26,9 +28,9 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Wi-Fi sign:** next to the item count in the lists while connected, with dim outer arcs when the signal is weak.
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), film brightness, contrast and deinterlacing.
 - **Night dim:** makes the screen darker than its lowest brightness, in three steps (**START**, or Options → Device).
-- **Recently played:** the last 3 films and episodes you played from `Videos`, in a list of their own under Jellyfin. Options → Device changes how many (up to 10), or turns it off.
-- **Sleep when paused** (H700): a film paused for 30 seconds, 1 minute (the default) or 1.5 minutes puts the handheld to sleep, not while it charges. The power button wakes it, with the film still paused. Options → Device changes the time, or turns it off.
-- **Hidden files:** Options → Device lists files and folders whose names start with a dot.
+- **Recently played:** the last 3 films and episodes you played from `Videos`, in a list of their own under Jellyfin. The Library tab in Options changes how many (up to 10), or turns it off.
+- **Sleep when paused** (H700): a film paused for 30 seconds, 1 minute (the default) or 1.5 minutes puts the handheld to sleep, not while it charges, downloads or is on HDMI. The power button wakes it, with the film still paused. Options → Device changes the time, or turns it off.
+- **Hidden files:** the Library tab in Options can list files and folders whose names start with a dot.
 - **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`); on H700 (`h700`) H.264 and 8-bit or 10-bit HEVC. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
 
 ## H700 benchmark
