@@ -3,7 +3,7 @@
 #include <SDL2/SDL.h>
 #include <stdint.h>
 
-#define KINO_VERSION "1.5.0"
+#define KINO_VERSION "1.6.0"
 #include "dot_tokens.h"
 // The device's screen (Brick/RG35XX/RG40XX 1024x768, Smart Pro 1280x720, RG34XX 1152x768, RG CubeXX 1024x1024),
 // from dot_screen_detect() at the start of main.
@@ -65,6 +65,7 @@ typedef struct {
   char prefer1[4], prefer2[4];               // subtitle languages, first and then (lang.c codes); "": the film's own / none
   char aprefer1[4], aprefer2[4];             // sound languages, the same way ("" first: the film's own)
   int autonext;                              // play the next episode when one ends (after a countdown)
+  int dlorig;                                // downloads: 1 the original file, 0 made small (the last choice)
   int dim;                                   // DIM_*: darker than the screen's lowest brightness (START)
   int hidden;                                // list files and folders whose names start with a dot
   int list;                                  // libraries (covers) as a list with the info card beside it

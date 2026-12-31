@@ -62,3 +62,24 @@ void jf_image_url(const JfItem *it, int w, int h, char *out, size_t n);   // 16:
 // Playback reports: what 0 = started, 1 = progress, 2 = stopped. Runs on its own thread, returns at once.
 void jf_report(int what, const char *item_id, double pos, int paused);
 void jf_report_now(int what, const char *item_id, double pos);   // waits for it (quitting): stopped, converter off
+// The film's own file, for a download (download.c): its size, kind and separate subtitle files. Leaves what jf_playback
+// set up for the film playing alone, so it can run at the same time. cb: gives up when it says so (NULL: never).
+typedef struct {
+  char url[600], ext[8];
+  long long size, small;     // the file itself; at most this when the server makes it small (0: length not known)
+  int audio;                 // small carries one sound track: the server's index of it (jf_audio_prefer), -1 its pick
+  int nsubs;
+  struct { char url[600], lang[8], ext[8]; } subs[8];
+} JfFile;
+enum { JF_FILE_OK = 1, JF_FILE_CONVERT, JF_FILE_GONE, JF_FILE_LOGIN, JF_FILE_NOANSWER };   // CONVERT: Kino can't play it as it is
+struct AVIOInterruptCB;
+int jf_file(const char *item_id, JfFile *out, const struct AVIOInterruptCB *cb);
+// The same film made small by the server while it's fetched (H.264 up to 720p, stereo, 2 Mbit/s): n pieces of a few
+// seconds, that put after each other are one .ts file. JF_FILE_OK, or as jf_file (CONVERT: the server won't).
+typedef struct { char session[80], **piece; int n, listed; } JfSmall;   // piece: whole addresses; listed: how many the server knows of itself
+int jf_small_open(const char *item_id, int audio, JfSmall *s, JfFile *subs, const struct AVIOInterruptCB *cb);
+void jf_small_close(JfSmall *s);      // the server stops converting
+// How far a downloaded film was watched (seconds, -1: seen), told to the server unless it knows of further: the Brick's clock
+// can be unset, so which is newest can't be known. 1 done with it (also when the server was further, or lost the film), 0 no answer.
+int jf_tell_pos(const char *item_id, double pos, const struct AVIOInterruptCB *cb);
+void jf_cover_url(const char *item_id, char *out, size_t n);   // a 2:3 cover to keep next to the file

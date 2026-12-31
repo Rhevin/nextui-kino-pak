@@ -10,6 +10,7 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -82,8 +83,11 @@ void jf_auth_headers(char *out, size_t n) {
            "Version=\"%s\"%s%s%s\r\n", dev, device_id, KINO_VERSION, token[0] ? ", Token=\"" : "", token, token[0] ? "\"" : "");
 }
 
+// The download thread's: quitting doesn't wait for the server. By thread id, not _Thread_local: thread-local data moves
+// what the Brick's video engine library looks for (android_guard in src/cedar/cedardec.c), and it's software decoding then.
+static const AVIOInterruptCB *http_cb; static SDL_threadID http_cb_thread;
 static char *http(const char *method, const char *path, const char *body, int *err) {
-  char url[1400], hdr[600], *hex = NULL;
+  char url[2600], hdr[600], *hex = NULL;
   snprintf(url, sizeof url, "%s%s", server, path);
   jf_auth_headers(hdr, sizeof hdr - 30);
   strcat(hdr, "Accept: application/json\r\n");
@@ -101,7 +105,7 @@ static char *http(const char *method, const char *path, const char *body, int *e
     av_dict_set(&o, "method", "POST", 0);
   }
   AVIOContext *io = NULL;
-  int r = avio_open2(&io, url, AVIO_FLAG_READ, NULL, &o);
+  int r = avio_open2(&io, url, AVIO_FLAG_READ, SDL_ThreadID() == http_cb_thread ? http_cb : NULL, &o);
   av_dict_free(&o); free(hex);
   if (err) *err = r;
   static SDL_atomic_t last;   // a lasting outage: one line, not one for every try. The path without its query: that can hold a secret
@@ -386,6 +390,8 @@ static const char DEVICE_PROFILE[] =
   "{\"Format\":\"subrip\",\"Method\":\"Embed\"},{\"Format\":\"ass\",\"Method\":\"Embed\"},"
   "{\"Format\":\"pgssub\",\"Method\":\"Embed\"},{\"Format\":\"dvdsub\",\"Method\":\"Embed\"}]}";
 
+#define SMALL_BPS 2000000   // a small download, picture and sound together: the most the server may use
+
 int jf_audio_want = -1;
 char jf_audio_prefer[16];
 static struct { int index; char code[4]; } auds[16];
@@ -397,6 +403,15 @@ int jf_audio(int i, int *index, const char **code) {
 }
 int jf_audio_now(void) { return aud_now; }
 int jf_converting(void) { return !strcmp(play_method, "Transcode"); }
+
+static void set_audio(char *url, size_t n, int track) {
+  char *q = strstr(url, "AudioStreamIndex=");
+  if (q) {
+    char *end = q + 17; while (*end >= '0' && *end <= '9') end++;
+    char rest[1200]; snprintf(rest, sizeof rest, "%s", end);
+    snprintf(q, n - (size_t)(q - url), "AudioStreamIndex=%d%s", track, rest);
+  } else { size_t l = strlen(url); snprintf(url + l, n - l, "%sAudioStreamIndex=%d", strchr(url, '?') ? "&" : "?", track); }
+}
 
 int jf_playback(const JfItem *it, char *out, size_t n, int max_bps) {
   char path[300], profile[sizeof DEVICE_PROFILE], *body = malloc(sizeof DEVICE_PROFILE + 300);
@@ -464,12 +479,7 @@ int jf_playback(const JfItem *it, char *out, size_t n, int max_bps) {
     // The sound track is set in the stream's address: the server converts what the address says (the
     // AudioStreamIndex in the request above didn't always reach it), so a chosen track is certain.
     if (aud_now >= 0) {
-      char *q = strstr(out, "AudioStreamIndex=");
-      if (q) {
-        char *end = q + 17; while (*end >= '0' && *end <= '9') end++;
-        char rest[1200]; snprintf(rest, sizeof rest, "%s", end);
-        snprintf(q, n - (size_t)(q - out), "AudioStreamIndex=%d%s", aud_now, rest);
-      } else { size_t l = strlen(out); snprintf(out + l, n - l, "%sAudioStreamIndex=%d", strchr(out, '?') ? "&" : "?", aud_now); }
+      set_audio(out, n, aud_now);
       fprintf(stderr, "jellyfin: converted stream with sound track %d\n", aud_now);
     }
   } else {
@@ -488,6 +498,184 @@ int jf_subtitle(int i, const char **url, const char **title, const char **lang) 
   if (i < 0 || i >= nsubs) return 0;
   *url = subs[i].url; *title = subs[i].title; *lang = subs[i].lang;
   return 1;
+}
+
+static void use_cb(const AVIOInterruptCB *cb) { if (cb) { http_cb = cb; http_cb_thread = SDL_ThreadID(); } }
+static int file_err(int err) {
+  return err == AVERROR_HTTP_UNAUTHORIZED ? JF_FILE_LOGIN : err == AVERROR_HTTP_NOT_FOUND || err == AVERROR_HTTP_FORBIDDEN ? JF_FILE_GONE : JF_FILE_NOANSWER;
+}
+// Subtitles to keep next to a download. in_film: also the text ones inside the film, that a small copy doesn't carry.
+// The languages chosen in Options first: some films have forty.
+static void file_subs(const cJSON *ms, JfFile *f, int in_film) {
+  const char *pref[2] = { settings.prefer1, settings.prefer2 };
+  const int max = (int)(sizeof f->subs / sizeof *f->subs);
+  f->nsubs = 0;
+  for (int pass = 0; pass < 3; pass++) {
+    const cJSON *st;
+    cJSON_ArrayForEach(st, cJSON_GetObjectItemCaseSensitive(ms, "MediaStreams")) {
+      if (strcmp(jstr(st, "Type"), "Subtitle") || !*jstr(st, "DeliveryUrl") || f->nsubs == max) continue;
+      if (in_film ? strcmp(jstr(st, "DeliveryMethod"), "External") != 0 : !jbool(st, "IsExternal")) continue;
+      const char *u = jstr(st, "DeliveryUrl"), *q = strchr(u, '?'), *d = NULL, *lang = lang_code(jstr(st, "Language"));
+      int rank = 2;
+      for (int i = 1; i >= 0; i--) if (*pref[i] && lang && !strcmp(lang, pref[i])) rank = i;
+      if (rank != pass) continue;
+      for (const char *x = u; *x && x != q; x++) if (*x == '.') d = x;
+      if (!d) continue;
+      snprintf(f->subs[f->nsubs].ext, sizeof f->subs[0].ext, "%.*s", (int)(q ? q - d - 1 : (long)strlen(d + 1)), d + 1);
+      snprintf(f->subs[f->nsubs].lang, sizeof f->subs[0].lang, "%s", lang ? lang : "");
+      snprintf(f->subs[f->nsubs].url, sizeof f->subs[0].url, "%s%s", strncmp(u, "http", 4) ? server : "", u);
+      f->nsubs++;
+    }
+  }
+}
+static int pick_audio(const cJSON *ms) {   // the track jf_playback would take
+  char pref[16]; snprintf(pref, sizeof pref, "%s", jf_audio_prefer);
+  for (char *t = strtok(pref, ","); t; t = strtok(NULL, ",")) {
+    const cJSON *a;
+    cJSON_ArrayForEach(a, cJSON_GetObjectItemCaseSensitive(ms, "MediaStreams")) {
+      if (strcmp(jstr(a, "Type"), "Audio")) continue;
+      const char *c = lang_code(jstr(a, "Language")); if (!c) c = lang_code(jstr(a, "DisplayTitle"));
+      if (c && !strcmp(c, t)) return (int)jnum(a, "Index");
+    }
+  }
+  return cJSON_GetObjectItemCaseSensitive(ms, "DefaultAudioStreamIndex") ? (int)jnum(ms, "DefaultAudioStreamIndex") : -1;
+}
+
+int jf_file(const char *item_id, JfFile *f, const AVIOInterruptCB *cb) {
+  memset(f, 0, sizeof *f);
+  if (!jf_logged_in()) return JF_FILE_LOGIN;
+  char path[300], *body = malloc(strlen(DEVICE_PROFILE) + 300); int err = 0;
+  snprintf(path, sizeof path, "/Items/%s/PlaybackInfo?UserId=%s", item_id, user_id);
+  // no limit on the bitrate: it comes from the card later. Direct streams off: as it is, or converted
+  sprintf(body, "{\"DeviceProfile\":%s,\"MaxStreamingBitrate\":1000000000,\"EnableDirectPlay\":true,"
+          "\"EnableDirectStream\":false,\"EnableTranscoding\":true}", DEVICE_PROFILE);
+  char *lim = strstr(body, "\"MaxStreamingBitrate\":12000000,\"MaxStaticBitrate\":40000000"), one[] = "\"MaxStreamingBitrate\":999999999,\"MaxStaticBitrate\":999999999";
+  char *big = malloc(strlen(body) + sizeof one);
+  if (lim) sprintf(big, "%.*s%s%s", (int)(lim - body), body, one, lim + strlen("\"MaxStreamingBitrate\":12000000,\"MaxStaticBitrate\":40000000"));
+  else strcpy(big, body);
+  use_cb(cb);
+  cJSON *j = http_json("POST", path, big, &err);
+  free(body); free(big);
+  if (!j) return file_err(err);
+  cJSON *ms = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(j, "MediaSources"), 0);
+  int r = !ms ? JF_FILE_GONE : jbool(ms, "SupportsDirectPlay") && jnum(ms, "Size") > 0 ? JF_FILE_OK : JF_FILE_CONVERT;
+  if (ms) {
+    f->size = (long long)jnum(ms, "Size");
+    f->small = (long long)(jnum(ms, "RunTimeTicks") / 1e7 * SMALL_BPS / 8 * 1.03);   // 1.03: what a .ts adds
+    f->audio = pick_audio(ms);
+    snprintf(f->url, sizeof f->url, "%s/Videos/%s/stream?static=true&MediaSourceId=%s", server, item_id, *jstr(ms, "Id") ? jstr(ms, "Id") : item_id);
+    const char *c = jstr(ms, "Container");   // "mkv", or FFmpeg's "mov,mp4,m4a,3gp,3g2,mj2"
+    snprintf(f->ext, sizeof f->ext, "%s", strstr(c, "mp4") ? "mp4" : !strcmp(c, "matroska") || !*c || strlen(c) > 5 || strchr(c, ',') ? "mkv" : !strcmp(c, "mpegts") ? "ts" : c);
+    file_subs(ms, f, 0);
+  }
+  cJSON_Delete(j);
+  return r;
+}
+
+static char *joined(const char *base, const char *rel) {   // rel as a playlist gives it, from the playlist's own path
+  size_t dir = strcspn(base, "?"); while (dir && base[dir - 1] != '/') dir--;
+  char *o = malloc(strlen(base) + strlen(rel) + 1);
+  if (*rel == '/') strcpy(o, rel); else sprintf(o, "%.*s%s", (int)dir, base, rel);
+  return o;
+}
+static int playlist(char *text, char **line, int max) {   // its lines that aren't "#..."; cuts the text up
+  int n = 0; char *sv = NULL;
+  for (char *l = strtok_r(text, "\r\n", &sv); l; l = strtok_r(NULL, "\r\n", &sv)) if (*l != '#') { if (n < max) line[n] = l; n++; }
+  return n < max ? n : max;
+}
+// The list counts whole frames a piece (3.003 s at 23.976 fps), the converter cuts at whole seconds (3, 6, 9...). By the list
+// a converter that starts later in the film would start too late (1.9 s after half an hour), and the film's end (3.6 s of an
+// hour) isn't in it. So: each piece's real start, and as many as there are. Addresses without a start stay as they are.
+static void real_starts(JfSmall *s, const double *len) {
+  static const char KEY[] = "runtimeTicks=";
+  int n = s->n, sec = n > 1 ? (int)(len[0] + .0005) : 0; double all = 0;
+  if (sec < 1 || len[0] - sec > .2) return;
+  for (int i = 0; i < n; i++) { all += len[i]; if ((i < n - 1 && fabs(len[i] - len[0]) > .0005) || !strstr(s->piece[i], KEY)) return; }
+  int real = (int)ceil(all / sec - .01);
+  if (real < n || real > n + n / 10 + 1) return;
+  const char *one = s->piece[0], *q = strchr(one, '?'), *name = q, *key = strstr(one, KEY) + sizeof KEY - 1;
+  while (name && name > one && name[-1] != '/') name--;
+  if (!q || key < q || strncmp(name, "0.", 2)) return;
+  const char *rest = key + strspn(key, "0123456789");
+  size_t l = strlen(one) + 40;
+  char **np = calloc((size_t)real, sizeof *np); if (!np) return;
+  for (int i = 0; i < real; i++) {
+    np[i] = malloc(l);
+    snprintf(np[i], l, "%.*s%d%.*s%lld%s", (int)(name - one), one, i, (int)(key - name - 1), name + 1, (long long)i * sec * 10000000, rest);
+  }
+  for (int i = 0; i < n; i++) free(s->piece[i]);
+  free(s->piece); s->piece = np; s->n = real; s->listed = n;
+}
+int jf_small_open(const char *item_id, int audio, JfSmall *s, JfFile *f, const AVIOInterruptCB *cb) {
+  memset(s, 0, sizeof *s);
+  if (!jf_logged_in()) return JF_FILE_LOGIN;
+  char path[300], aud[48] = "", body[2000]; int err = 0;
+  if (audio >= 0) snprintf(aud, sizeof aud, "\"AudioStreamIndex\":%d,", audio);
+  snprintf(path, sizeof path, "/Items/%s/PlaybackInfo?UserId=%s", item_id, user_id);
+  // SubtitleStreamIndex -1 and subtitles as files: or the server draws them into the picture
+  snprintf(body, sizeof body, "{\"SubtitleStreamIndex\":-1,%s\"MaxStreamingBitrate\":%d,\"EnableDirectPlay\":false,\"EnableDirectStream\":false,"
+    "\"EnableTranscoding\":true,\"AllowVideoStreamCopy\":false,\"AllowAudioStreamCopy\":false,\"DeviceProfile\":{\"MaxStreamingBitrate\":%d,"
+    "\"DirectPlayProfiles\":[],\"TranscodingProfiles\":[{\"Type\":\"Video\",\"Container\":\"ts\",\"VideoCodec\":\"h264\",\"AudioCodec\":\"aac\","
+    "\"Protocol\":\"hls\",\"Context\":\"Streaming\",\"MaxAudioChannels\":\"2\",\"MinSegments\":1}],"
+    "\"CodecProfiles\":[{\"Type\":\"Video\",\"Codec\":\"h264\",\"Conditions\":["
+    "{\"Condition\":\"LessThanEqual\",\"Property\":\"Width\",\"Value\":\"1280\",\"IsRequired\":true},"
+    "{\"Condition\":\"LessThanEqual\",\"Property\":\"VideoBitDepth\",\"Value\":\"8\",\"IsRequired\":true},"
+    "{\"Condition\":\"EqualsAny\",\"Property\":\"VideoRangeType\",\"Value\":\"SDR\",\"IsRequired\":true},"
+    "{\"Condition\":\"NotEquals\",\"Property\":\"IsInterlaced\",\"Value\":\"true\",\"IsRequired\":false}]}],"
+    "\"SubtitleProfiles\":[{\"Format\":\"srt\",\"Method\":\"External\"},{\"Format\":\"ass\",\"Method\":\"External\"}]}}", aud, SMALL_BPS, SMALL_BPS);
+  use_cb(cb);
+  cJSON *j = http_json("POST", path, body, &err);
+  if (!j) return file_err(err);
+  cJSON *ms = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(j, "MediaSources"), 0);
+  char *master = NULL;
+  if (ms && *jstr(ms, "TranscodingUrl")) {
+    size_t l = strlen(jstr(ms, "TranscodingUrl")) + 40;
+    master = malloc(l); snprintf(master, l, "%s", jstr(ms, "TranscodingUrl"));
+    if (audio >= 0) set_audio(master, l, audio);   // see jf_playback
+  }
+  int r = !ms ? JF_FILE_GONE : !master ? JF_FILE_CONVERT : JF_FILE_NOANSWER;
+  snprintf(s->session, sizeof s->session, "%s", jstr(j, "PlaySessionId"));
+  if (ms) file_subs(ms, f, 1);
+  cJSON_Delete(j);
+  char *text = master ? http("GET", master, NULL, &err) : NULL, *one = NULL, *main_ = NULL, *list = NULL;
+  if (text && playlist(text, &one, 1)) main_ = joined(master, one);
+  free(text);
+  if (main_ && (list = http("GET", main_, NULL, &err))) {
+    int max = 0; for (const char *c = list; *c; c++) max += *c == '\n';
+    int whole = strstr(list, "#EXT-X-ENDLIST") != NULL;
+    double *len = calloc((size_t)max + 1, sizeof *len); int lens = 0;
+    for (const char *c = list; (c = strstr(c, "#EXTINF:")) && lens < max; c += 8) len[lens++] = strtod(c + 8, NULL);
+    s->piece = calloc((size_t)max + 1, sizeof *s->piece);
+    s->n = playlist(list, s->piece, max + 1);
+    for (int i = 0; i < s->n; i++) {   // to whole addresses
+      char *p = joined(main_, s->piece[i]); size_t l = strlen(server) + strlen(p) + 1;
+      s->piece[i] = malloc(l); snprintf(s->piece[i], l, "%s%s", server, p); free(p);
+    }
+    s->listed = s->n;
+    if (lens == s->n) real_starts(s, len);
+    free(len);
+    if (whole && s->n) r = JF_FILE_OK;   // else it broke off on the way
+  }
+  free(main_); free(master); free(list);
+  if (r != JF_FILE_OK) jf_small_close(s);
+  return r;
+}
+
+static Uint32 close_by;
+static int too_long(void *u) { (void)u; return (Sint32)(SDL_GetTicks() - close_by) > 0; }
+void jf_small_close(JfSmall *s) {
+  if (*s->session) {   // also when quitting, or when the film to watch waits for the server: a moment, not longer
+    static const AVIOInterruptCB soon = { too_long, NULL };
+    char p[300]; snprintf(p, sizeof p, "/Videos/ActiveEncodings?DeviceId=%s&PlaySessionId=%s", device_id, s->session);
+    close_by = SDL_GetTicks() + 1500;
+    use_cb(&soon); free(http("DELETE", p, NULL, NULL));
+  }
+  for (int i = 0; i < s->n; i++) free(s->piece[i]);
+  free(s->piece); memset(s, 0, sizeof *s);
+}
+
+void jf_cover_url(const char *item_id, char *out, size_t n) {
+  snprintf(out, n, "%s/Items/%s/Images/Primary?fillWidth=400&fillHeight=600&quality=90", server, item_id);
 }
 
 void jf_poster_url(const JfItem *it, int w, int h, char *out, size_t n) {
@@ -520,7 +708,31 @@ static int report_thread(void *u) {
   return 0;
 }
 
-// The same, done before returning: quitting Kino, where a report on its own thread would die with the program
+int jf_tell_pos(const char *item_id, double pos, const AVIOInterruptCB *cb) {
+  char p[200], body[200]; int err = 0;
+  use_cb(cb);
+  snprintf(p, sizeof p, "/Users/%s/Items/%s", user_id, item_id);
+  cJSON *j = http_json("GET", p, NULL, &err);
+  if (!j) return err == AVERROR_HTTP_NOT_FOUND || err == AVERROR_HTTP_BAD_REQUEST || err == AVERROR_HTTP_FORBIDDEN;   // the rest needn't wait for it
+  const cJSON *ud = cJSON_GetObjectItemCaseSensitive(j, "UserData");
+  int further = !ud || jbool(ud, "Played") || (pos >= 0 && jnum(ud, "PlaybackPositionTicks") / 1e7 >= pos);
+  cJSON_Delete(j);
+  if (further) return 1;
+  char *b;
+  if (pos < 0) {
+    snprintf(p, sizeof p, "/Users/%s/PlayedItems/%s", user_id, item_id);
+    b = http("POST", p, NULL, NULL);
+  } else {   // as if played just now: that also puts it first in "Continue watching"
+    snprintf(body, sizeof body, "{\"ItemId\":\"%s\",\"MediaSourceId\":\"%s\",\"PositionTicks\":%lld}", item_id, item_id, (long long)(pos * 1e7));
+    b = http("POST", "/Sessions/Playing", body, NULL);
+    if (b) { free(b); b = http("POST", "/Sessions/Playing/Stopped", body, NULL); }
+  }
+  int ok = b != NULL;
+  free(b);
+  return ok;
+}
+
+// jf_report, done before returning: quitting Kino, where a report on its own thread would die with the program
 void jf_report_now(int what, const char *item_id, double pos) {
   if (!jf_logged_in() || what < 0 || what > 2) return;
   Report *r = calloc(1, sizeof *r);
