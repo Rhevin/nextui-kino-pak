@@ -70,9 +70,11 @@ typedef struct {
   int hidden;                                // list files and folders whose names start with a dot
   int list;                                  // libraries (covers) as a list with the info card beside it
   int recent;                                // how many films "Recently played" lists, 0: no such row
+  int pausesleep;                            // sleep after this many half minutes paused, 0: never (H700)
   int sound;                                 // SOUND_*: the speaker's sound (Options > Audio)
 } Settings;
 #define RECENT_MAX 10
+#define PAUSESLEEP_MAX 3
 enum { SOUND_BALANCED, SOUND_MOVIE, SOUND_ANIME, NSOUND };
 enum { DIM_OFF, DIM_LOW, DIM_MEDIUM, DIM_HIGH, NDIM };
 extern const char *DIM_NAMES[NDIM];
@@ -111,7 +113,7 @@ int lid_shut(void);
 int lid_charging(void);
 int lid_timeout(void);                     // seconds with the lid shut before the device suspends; 0: never
 void lid_screen(int on);
-int lid_suspend(void);                     // comes back when the lid is open again; 0: it couldn't
+int lid_suspend(void);                     // comes back when the device wakes; 0: it couldn't
 
 int jack_in(void);                         // jack.c: headphones in the socket (H700)
 

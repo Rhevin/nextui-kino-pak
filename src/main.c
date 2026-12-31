@@ -32,7 +32,7 @@ enum { BTN_A = SDL_CONTROLLER_BUTTON_B, BTN_B = SDL_CONTROLLER_BUTTON_A, BTN_X =
        BTN_L2 = SDL_CONTROLLER_BUTTON_MAX + 1, BTN_R2 = SDL_CONTROLLER_BUTTON_MAX + 2 };   // triggers are axes in SDL
 enum { SCR_BROWSE, SCR_PLAY, SCR_OPTIONS, SCR_CONNECT, SCR_HELP, SCR_NEXT, SCR_DOWNLOAD };
 enum { O_ASPECT, O_BRIGHT, O_CONTRAST, O_DEINT, O_FILTER, O_ATRACK, O_APREFER, O_APREFER2, O_SOUND, O_SUBS, O_TRACK, O_PREFER, O_PREFER2,
-       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, O_LIST, NOPT };   // Ground light: settings.txt only
+       O_HWDEC, O_QUALITY, O_AUTONEXT, O_DIM, O_HIDDEN, O_RECENT, O_LIST, O_PAUSESLEEP, NOPT };   // Ground light: settings.txt only
 // Options in tabs (L1/R1): each tab's options in order, the first one where a tab opens.
 #define NTABS 4
 static const char *TAB_NAMES[NTABS] = { "Picture", "Audio", "Subtitles", "Brick" };
@@ -251,13 +251,19 @@ static int skipped(const char *n) {
   return n[0] == '.' && (!settings.hidden || !n[1] || n[1] == '_' || !strcmp(n, ".."));
 }
 
+static int is_folder(const char *path, const struct dirent *e) {   // the listing says so itself; asking the card for each is slow
+  struct stat st;
+  if (e->d_type != DT_UNKNOWN && e->d_type != DT_LNK) return e->d_type == DT_DIR;
+  return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 // A folder in Videos/Downloads made for a film that's still coming in, with nothing to play yet: not listed, the film is.
 static int has_video(const char *path, int deep) {
   DIR *d = opendir(path); struct dirent *e; int has = 0;
   while (d && !has && (e = readdir(d))) {
     if (skipped(e->d_name)) continue;
-    char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
-    if (stat(p, &st) == 0) has = S_ISDIR(st.st_mode) ? deep > 0 && has_video(p, deep - 1) : is_video(e->d_name);
+    char p[1400]; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+    has = is_folder(p, e) ? deep > 0 && has_video(p, deep - 1) : is_video(e->d_name);
   }
   if (d) closedir(d);
   return has;
@@ -270,8 +276,8 @@ static int count_dir(const char *path) {
   int n = in_downloads(path) ? dl_coming(path) : 0; struct dirent *e;
   while ((e = readdir(d))) {
     if (skipped(e->d_name)) continue;
-    char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
-    if (stat(p, &st) == 0 && (S_ISDIR(st.st_mode) ? !only_coming(p) : is_video(e->d_name) && !dl_going(p))) n++;
+    char p[1400]; snprintf(p, sizeof p, "%s/%s", path, e->d_name);
+    if (is_folder(p, e) ? !only_coming(p) : is_video(e->d_name) && !dl_going(p)) n++;
   }
   closedir(d);
   return n;
@@ -283,8 +289,8 @@ static int first_in(const char *dir, int dirs, char *out, size_t n) {
   while (d && (e = readdir(d))) {
     if (skipped(e->d_name) || (*first && natcmp(e->d_name, first) >= 0)) continue;
     if (dirs) {
-      char p[1400]; struct stat st; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
-      if (!strcasecmp(e->d_name, "extras") || stat(p, &st) || !S_ISDIR(st.st_mode)) continue;
+      char p[1400]; snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+      if (!strcasecmp(e->d_name, "extras") || !is_folder(p, e)) continue;
     } else if (!is_video(e->d_name)) continue;
     snprintf(first, sizeof first, "%s", e->d_name);
   }
@@ -387,6 +393,7 @@ static const char *cover_of(int i) {   // a picture next to the film, else frame
   return it->cover;
 }
 
+static int h700(void) { const char *p = getenv("PLATFORM"); return p && !strcmp(p, "h700"); }
 static int library(void) { return jf_mode ? jf_grid : local_grid; }   // films and series: covers, or a list if Options says so
 static int grid_mode(void) { return library() && !settings.list; }
 static int in_grid(void) { return grid_mode() && nitems && !(jf_mode && jf_loading); }
@@ -508,12 +515,12 @@ static void list_dir(void) {
   if (nitems) qsort(items, nitems, sizeof *items, item_cmp);
   // Films (not episodes, not a tree of folders) as covers: most entries are videos or folders with a picture.
   local_grid = 0;
-  if (depth > 0 && strcmp(cwd, home) && nitems >= 2) {
+  if (depth > 0 && nitems >= 2) {
     int films = 0, eps = 0; char p[1400], c[1400];
     for (int i = 0; i < nitems; i++) {
       if (looks_episode(items[i].name)) eps++;
       snprintf(p, sizeof p, "%s/%s", cwd, items[i].name);
-      if (!items[i].dir || folder_picture(p, c, sizeof c)) films++;
+      if (items[i].dir ? folder_picture(p, c, sizeof c) : strcmp(cwd, home) != 0) films++;   // Videos itself: only for shows with covers
     }
     local_grid = !eps && films * 2 >= nitems;
   }
@@ -1178,6 +1185,11 @@ static void grid_cell(void *ud, int i, int x, int y, int focus) {
     }
   }
   dot_poster(dot, *url ? poster_tex(url) : NULL, x, y, GPW, GPH, focus, prog, seen, fresh);
+  if (!jf_mode && (items[i].virt || items[i].recent)) {   // Videos' own rows have no cover: their icon and name
+    dot_rect(dot, x + 12, y + 12, GPW - 24, GPH - 24, 0, DOT_RAISED, 255);
+    dot_icon(dot, items[i].virt ? DOT_I_TV : DOT_I_PLAY, x + GPW / 2, y + GPH / 2 - 20, GPW / 3, DOT_TEXT);
+    dot_text(dot, DOT_BODY_S, items[i].virt ? "Jellyfin" : "Recent", x + GPW / 2, y + GPH / 2 + 40, DOT_TEXT, DOT_CENTER, GPW - 24);
+  }
   char mark[24];
   if (dl_mark(jf_mode ? jitems[i].id : items[i].dl, mark, sizeof mark)) {   // its download, at the top left
     int tw = dot_text_w(dot, DOT_PILL_MONO, mark), lh = dot_line_h(dot, DOT_PILL_MONO);
@@ -1231,7 +1243,9 @@ static void draw_grid(void) {   // 5 x 2 covers; the focused one's name in the h
     if (*f->dl) { folder = 1;   // A opens its card
       DlItem d; char left[24]; dl_mark(f->dl, lab, sizeof lab);
       if (dl_get(f->dl, &d) == DL_RUN && (dl_time(&d, left, sizeof left), *left)) { size_t l = strlen(lab); snprintf(lab + l, sizeof lab - l, " · %s left", left); }
-    } else if (folder) snprintf(lab, sizeof lab, folder_count == 1 ? "%s%s%s1 item" : "%s%s%s%d items", *yr || *res ? yr : "Folder · ", res, *res ? " · " : "", folder_count);
+    } else if (f->virt) snprintf(lab, sizeof lab, jf_offline() ? "No Wi-Fi" : "Server");
+    else if (f->recent) snprintf(lab, sizeof lab, "Last %d played", folder_count);
+    else if (folder) snprintf(lab, sizeof lab, folder_count == 1 ? "%s%s%s1 item" : "%s%s%s%d items", *yr || *res ? yr : "Folder · ", res, *res ? " · " : "", folder_count);
     else {
       snprintf(lab, sizeof lab, "%s%s%s%s", yr, len, *len && *res ? " · " : "", res);
       if (*yr && !*len && !*res) lab[strlen(lab) - strlen(" · ")] = 0;   // the year alone, until the facts are in
@@ -1858,8 +1872,8 @@ static void draw_options(void) {
     dot_opt(dot, x, y + 2 * P, cw, "Prefer", l1 ? l1 : "FILM'S OWN", f[O_PREFER]);
     dot_opt(dot, x, y + 3 * P, cw, "Then", l2 ? l2 : "NONE", f[O_PREFER2] | (*settings.prefer1 ? 0 : DOT_OFF));
   } else {
-    if (P > (DOT_DOCK_Y - 184) / 7) P = (DOT_DOCK_Y - 184) / 7;   // seven rows: closer where they would reach the dock
-    y = dot_panel(dot, 40, 108, CW, dot_panel_h(7 * P - 8) - 46, NULL);
+    if (P > (DOT_DOCK_Y - 184) / 8) P = (DOT_DOCK_Y - 184) / 8;   // eight rows: closer where they would reach the dock
+    y = dot_panel(dot, 40, 108, CW, dot_panel_h(8 * P - 8) - 46, NULL);
     dot_opt_toggle(dot, x, y, cw, "Hardware decoding", settings.hwdec, f[O_HWDEC]);
     dot_opt(dot, x, y + P, cw, "Jellyfin quality", QUALITY_NAMES[settings.quality], f[O_QUALITY]);
     dot_opt_toggle(dot, x, y + 2 * P, cw, "Play next episode", settings.autonext, f[O_AUTONEXT]);
@@ -1869,6 +1883,8 @@ static void draw_options(void) {
     char rec[8] = "OFF"; if (settings.recent) snprintf(rec, sizeof rec, "%d", settings.recent);
     dot_opt(dot, x, y + 5 * P, cw, "Recently played", rec, f[O_RECENT]);
     dot_opt(dot, x, y + 6 * P, cw, "Library view", settings.list ? "LIST" : "COVERS", f[O_LIST]);
+    static const char *SLEEPS[PAUSESLEEP_MAX + 1] = { "OFF", "30 SEC", "1 MIN", "1.5 MIN" };
+    dot_opt(dot, x, y + 7 * P, cw, "Sleep when paused", h700() ? SLEEPS[settings.pausesleep] : "OFF", f[O_PAUSESLEEP] | (h700() ? 0 : DOT_OFF));
   }
   DotHint h[] = { { "<>", "Change" }, { "L1 R1", "Section" }, { "X", "Buttons" }, { "B", "Close" } };   // A changes too
   dot_dock(dot, h, 4);
@@ -2256,6 +2272,7 @@ static void change_option(int dir) {
     case O_HWDEC: settings.hwdec = !settings.hwdec; break;
     case O_DIM: settings.dim = (settings.dim + NDIM + dir) % NDIM; break;
     case O_LIST: settings.list = !settings.list; set_cursor(cursor); break;   // the same film, scrolled into view
+    case O_PAUSESLEEP: if (h700()) settings.pausesleep = (settings.pausesleep + PAUSESLEEP_MAX + 1 + dir) % (PAUSESLEEP_MAX + 1); break;
     case O_RECENT:
       settings.recent = (settings.recent + RECENT_MAX + 1 + dir) % (RECENT_MAX + 1);
       if (!jf_mode && !player_active()) relist();   // while a film plays: when it stops
@@ -2661,9 +2678,15 @@ static int tapped(Uint32 down_at) {
   return SDL_GetTicks() - down_at < 500 && !down && (!volume_at || volume_at < down_at);
 }
 
-// The lid was shut: the film stops, the screen goes dark, and after NextUI's timeout the device suspends. Comes back
-// when the lid is open, with the film paused where it was.
-static void sleep_shut(void) {
+static int suspend_now(void) {   // 1: a film was closed for it
+  int film = player_active();
+  if (film) { player_suspend(); preview_source("", NULL); }   // no file or connection open through the sleep
+  if (!lid_suspend()) fprintf(stderr, "sleep: suspend failed\n");
+  return film;
+}
+// lid: it was shut. The film stops, the screen goes dark, and after NextUI's timeout the device suspends. Comes back
+// when the lid is open, with the film paused where it was. Not lid: paused for long enough, it suspends at once.
+static void go_to_sleep(int lid) {
   Uint32 t0 = SDL_GetTicks(), since = t0, wait = lid_timeout() * 1000;
   int closed = 0;
   loop_tick = 0;   // not stuck
@@ -2671,19 +2694,19 @@ static void sleep_shut(void) {
     player_pause(1); save_position();
     if (jf_playing) jf_report(1, playing_jf.id, player_pos(), 1);
   }
-  fprintf(stderr, "lid: shut\n");
+  fprintf(stderr, lid ? "lid: shut\n" : "sleep: paused\n");
   lid_screen(0);
-  while (lid_shut() && !term_asked) {
+  if (!lid) closed = suspend_now();
+  while (lid && lid_shut() && !term_asked) {
     SDL_Delay(200);
     if (!wait || SDL_GetTicks() - since < wait) continue;
     since = SDL_GetTicks();
     if (lid_charging()) continue;   // as NextUI: only the screen is off
-    if (player_active()) { player_suspend(); preview_source("", NULL); closed = 1; }   // no file or connection open through the sleep
-    if (!lid_suspend()) fprintf(stderr, "lid: suspend failed, trying again in %u s\n", wait / 1000);
+    closed |= suspend_now();   // if it fails: again after the same wait
     since = SDL_GetTicks();
   }
   lid_screen(1);
-  fprintf(stderr, "lid: open\n");
+  fprintf(stderr, lid ? "lid: open\n" : "sleep: awake\n");
   if (closed && jf_playing) {   // the Wi-Fi takes about 5 s to come back; then as for a stream that broke off
     jf_again = 1; lost_tries = 1; retry_at = SDL_GetTicks() + 5000;
   } else if (closed) { player_open(playing, player_pos(), 1); preview_source(playing, NULL); }
@@ -2887,7 +2910,10 @@ int main(int argc, char **argv) {
       if (player_active() && !player_paused() && player_buffering() < 0) jf_again = 0;
       static Uint32 lid_at;
       if (SDL_GetTicks() - lid_at > 250) {
-        if (lid_shut()) { sleep_shut(); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP); }
+        Uint32 volume_at = volume_buttons(NULL), rest = SDL_GetTicks() - (volume_at > awake_at ? volume_at : awake_at);
+        int lid = lid_shut(), paused = h700() && settings.pausesleep && screen == SCR_PLAY && player_active() && player_paused() && !job_th &&
+                                       held < 0 && rest >= settings.pausesleep * 30000u && !lid_charging();
+        if (lid || paused) { go_to_sleep(lid); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP); }
         lid_at = SDL_GetTicks();
       }
       volume_watch();
