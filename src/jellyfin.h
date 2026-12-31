@@ -17,6 +17,7 @@ typedef struct {
 } JfItem;
 
 int jf_load(const char *user_dir);     // reads the saved login; 1 when logged in
+void jf_reload(void);                  // the saved login again, after trying another server
 int jf_logged_in(void);
 const char *jf_user_name(void);
 void jf_logout(void);

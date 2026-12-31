@@ -145,25 +145,47 @@ static JfItem *job_items;
 static char job_id[40], job_type[32], jf_code[16], jf_server[256], connect_msg[160];
 static Uint32 next_poll;
 static int jf_again;   // the handheld slept during this film: it opens paused
-// Typing the server's address when discovery finds nothing: 12 digits of IPv4 (three a part) and 5 of the port,
-// changed with UP/DOWN and walked with LEFT/RIGHT. A name goes in jellyfin.txt by hand.
-#define ADDR_N 17
-static int addr_edit, addr_cur, connect_manual;
-static char addr_d[ADDR_N + 1], connect_sub[160];
-static void addr_fill(void) {   // the saved server's address, else this device's own (usually only the last part differs)
-  int a, b, c, d, p = 8096; unsigned char ip[4];
-  if (!(sscanf(jf_saved_server(), "http://%d.%d.%d.%d:%d", &a, &b, &c, &d, &p) >= 4 && a >= 0 && a < 256 && b >= 0 && b < 256
-        && c >= 0 && c < 256 && d >= 0 && d < 256 && p > 0 && p < 65536)) {
-    p = 8096;
-    if (wifi_ip(ip)) { a = ip[0]; b = ip[1]; c = ip[2]; d = ip[3]; } else { a = 192; b = 168; c = 1; d = 2; }
-  }
-  snprintf(addr_d, sizeof addr_d, "%03d%03d%03d%03d%05d", a, b, c, d, p);
-  addr_cur = 9;   // the last part
+// Typing the server's address when discovery finds nothing, or another server's: a name or numbers, on a keyboard with
+// only what an address is made of. The d-pad moves on it, A types, X deletes, L1/R1 move in the address, Y connects.
+#define KB_COLS 10
+#define KB_ROWS 4
+static const char KEYS[] = "1234567890qwertyuiopasdfghjkl-zxcvbnm.:/";
+static int addr_edit, addr_cur, addr_key, connect_manual;   // where in the address, and the key the cursor is on
+static char addr_t[100], connect_sub[160];
+static void addr_fill(void) {   // the saved server's address, else this device's own up to the last part
+  const char *sv = jf_saved_server(); unsigned char ip[4]; int a, b, c, d;
+  if (*sv) {   // without what Kino adds by itself (addr_try)
+    int num = sscanf(sv, "http://%d.%d.%d.%d", &a, &b, &c, &d) == 4;
+    snprintf(addr_t, sizeof addr_t, "%s", num ? sv + 7 : !strncmp(sv, "https://", 8) ? sv + 8 : sv);
+    char *port = num ? strstr(addr_t, ":8096") : NULL; if (port && !port[5]) *port = 0;
+  } else if (wifi_ip(ip)) snprintf(addr_t, sizeof addr_t, "%d.%d.%d.", ip[0], ip[1], ip[2]);
+  else snprintf(addr_t, sizeof addr_t, "192.168.1.");
+  addr_cur = strlen(addr_t); addr_key = 0;
 }
-static int addr_part(int i) {   // 0-3 the address, 4 the port
-  int v = 0;
-  for (int k = i < 4 ? 3 * i : 12; k < (i < 4 ? 3 * i + 3 : ADDR_N); k++) v = v * 10 + addr_d[k] - '0';
-  return v;
+static void addr_type(char ch) {
+  size_t l = strlen(addr_t); if (l + 1 >= sizeof addr_t) return;
+  memmove(addr_t + addr_cur + 1, addr_t + addr_cur, l - addr_cur + 1); addr_t[addr_cur++] = ch;
+}
+static void addr_delete(void) {
+  if (addr_cur > 0) { memmove(addr_t + addr_cur - 1, addr_t + addr_cur, strlen(addr_t + addr_cur) + 1); addr_cur--; }
+}
+// The addresses a typed one can mean, i from 0; 0 when there are no more. Numbers are a server at home: http, Jellyfin's
+// port. A name: https first, then http. With http:// or https:// typed in front: only that.
+static int addr_try(int i, char *out, size_t n) {
+  if (strstr(addr_t, "://")) { snprintf(out, n, "%s", addr_t); return i == 0; }
+  int num = !addr_t[strspn(addr_t, "0123456789.:")], bare = !strpbrk(addr_t, ":/");
+  if (!num && i == 0) { snprintf(out, n, "https://%s", addr_t); return 1; }
+  snprintf(out, n, "http://%s%s", addr_t, bare ? ":8096" : "");
+  return i == !num;
+}
+static int addr_ok(void) {   // something that can be a host after the scheme; numbers only: four parts up to 255
+  const char *h = strstr(addr_t, "://"); h = h ? h + 3 : addr_t;
+  if (strstr(addr_t, "://") && strncmp(addr_t, "http://", 7) && strncmp(addr_t, "https://", 8)) return 0;
+  size_t l = strcspn(h, ":/"); if (!l || h[0] == '.' || h[l - 1] == '.') return 0;
+  if (h[l] == ':') { int port = atoi(h + l + 1); if (port < 1 || port > 65535) return 0; }
+  if (strspn(h, "0123456789.") < l) return 1;
+  int a, b, c, d, used = 0;
+  return sscanf(h, "%d.%d.%d.%d%n", &a, &b, &c, &d, &used) == 4 && (size_t)used == l && a < 256 && b < 256 && c < 256 && d < 256;
 }
 static int jf_play_from_start, jf_transcoded;
 static char jf_play_url[1400];
@@ -570,7 +592,13 @@ static int job_run(void *u) {
   (void)u;
   switch (job_kind) {
     case J_CONNECT:   // the saved server first (the last login's, or one written in jellyfin.txt), then ask the LAN
-      if (connect_manual) { job_result = jf_qc_start(jf_server, jf_code, sizeof jf_code) ? 1 : -3; break; }   // typed in
+      if (connect_manual) {   // typed in
+        job_result = -3;
+        for (int i = 0; job_result == -3 && addr_try(i, jf_server, sizeof jf_server); i++)
+          if (jf_qc_start(jf_server, jf_code, sizeof jf_code)) job_result = 1;
+          else if (jf_cert_problem()) job_result = jf_cert_problem() == 1 ? -4 : -5;   // it's there: not without https instead
+        break;
+      }
       if (*jf_saved_server()) {
         snprintf(jf_server, sizeof jf_server, "%s", jf_saved_server());
         if (jf_qc_start(jf_server, jf_code, sizeof jf_code)) { job_result = 1; break; }
@@ -675,8 +703,8 @@ static void jf_address(void) {
   if (jf_offline()) { show_toast("No Wi-Fi: turn it on to use Jellyfin"); return; }
   screen = SCR_CONNECT; jf_code[0] = 0; connect_manual = 0;
   addr_fill(); addr_edit = 1;
-  snprintf(connect_msg, sizeof connect_msg, "Jellyfin server");
-  snprintf(connect_sub, sizeof connect_sub, "Its IP address and port:");
+  snprintf(connect_msg, sizeof connect_msg, "Your Jellyfin server's address");
+  snprintf(connect_sub, sizeof connect_sub, "A name like jellyfin.example.com, or numbers like 192.168.1.20");
 }
 
 static void jf_leave_level(void) {
@@ -703,17 +731,20 @@ static void job_finished(void) {
     else if (job_result == -2) {   // nobody answered the LAN: ask for the address
       addr_fill(); addr_edit = 1;
       snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered.");
-      snprintf(connect_sub, sizeof connect_sub, "Type its address instead:");
+      snprintf(connect_sub, sizeof connect_sub, "Type its address: a name, or numbers like 192.168.1.20");
     } else if (job_result <= -4) {   // https, and its certificate was refused
+      if (!addr_edit) { addr_fill(); addr_edit = 1; }
       snprintf(connect_msg, sizeof connect_msg, job_result == -4 ? "The server's certificate isn't valid today." : "The server's certificate isn't trusted.");
-      snprintf(connect_sub, sizeof connect_sub, job_result == -4 ? "Is the handheld's clock right?" : "Is the address in Kino/jellyfin.txt right?");
+      snprintf(connect_sub, sizeof connect_sub, job_result == -4 ? "Is the handheld's clock right?" : "Is the address right? Self-signed ones don't work.");
     } else if (job_result == -3) {   // the typed address didn't answer: change it and try again
       snprintf(connect_msg, sizeof connect_msg, "Nothing answered there.");
-      snprintf(connect_sub, sizeof connect_sub, "Check the address, and that Jellyfin is running:");
+      snprintf(connect_sub, sizeof connect_sub, "Check the address, and that Jellyfin is running.");
     } else snprintf(connect_msg, sizeof connect_msg, "The server didn't start Quick Connect. Is it turned on?");
     connect_manual = 0;
+    if (job_result != 1 || screen != SCR_CONNECT) jf_reload();   // still logged in where it was
   } else if (job_kind == J_POLL) {
     if (job_result == 1) { if (screen == SCR_CONNECT) { screen = SCR_BROWSE; jf_enter(); } }
+    else if (screen != SCR_CONNECT) jf_reload();   // B while it asked
     else if (job_result < 0) { jf_code[0] = 0; snprintf(connect_msg, sizeof connect_msg, "The code ran out. Press A for a new one."); }
     else next_poll = SDL_GetTicks() + 2000;
   } else if (job_kind == J_PLAY) {   // the server said how: direct play or its transcode
@@ -1863,10 +1894,32 @@ static void draw_options(void) {
   dot_set_night(dot, 0);
 }
 
+static void draw_address(void) {   // the address, and the keyboard under it
+  int kw = (CW - 60) / KB_COLS, ky = 278, bottom = H - 104 - 16, kh = (bottom - 20 - ky) / KB_ROWS; if (kh > 88) kh = 88;
+  dot_panel(dot, 40, 96, CW, ky - 96 + kh * KB_ROWS + 20, NULL);
+  dot_text(dot, DOT_BODY_S, job_th ? "Trying it…" : connect_msg, 70, 114, DOT_TEXT, DOT_LEFT, CW - 60);
+  dot_text(dot, DOT_BODY_S, job_th ? addr_t : connect_sub, 70, 150, DOT_LABEL, DOT_LEFT, CW - 60);
+  dot_rect(dot, 70, 200, CW - 60, 62, 16, DOT_TEXT, 28);
+  int from = 0, room = CW - 60 - 44; char part[sizeof addr_t];   // a long one: what's left of the cursor always shows
+  for (;; from++) { snprintf(part, sizeof part, "%.*s", addr_cur - from, addr_t + from); if (dot_text_w(dot, DOT_VALUE_L, part) <= room) break; }
+  int cx = 90 + dot_text_w(dot, DOT_VALUE_L, part), lh = dot_line_h(dot, DOT_VALUE_L);
+  dot_text(dot, DOT_VALUE_L, addr_t + from, 90, 200 + (62 - lh) / 2, DOT_TEXT, DOT_LEFT, room + 20);
+  if (!job_th) dot_rect(dot, cx, 212, 4, 38, 2, DOT_ACCENT_KINO, 255);
+  int th = dot_line_h(dot, DOT_BODY);
+  for (int i = 0; i < KB_COLS * KB_ROWS; i++) {
+    int x = 70 + i % KB_COLS * kw, y = ky + i / KB_COLS * kh, on = i == addr_key && !job_th;
+    char ch[2] = { KEYS[i], 0 };
+    dot_rect(dot, x + 4, y + 4, kw - 8, kh - 8, 14, on ? DOT_PAPER : DOT_TEXT, on ? 255 : 20);
+    dot_text(dot, DOT_BODY, ch, x + kw / 2, y + (kh - th) / 2, on ? DOT_INK : job_th ? DOT_DIM : DOT_TEXT, DOT_CENTER, 0);
+  }
+  static const DotHint h[] = { { "A", "Type" }, { "X", "Delete" }, { "Y", "Connect" }, { "B", "Back" } };
+  if (job_th) dot_dock(dot, h + 3, 1); else dot_dock(dot, h, 4);
+}
 static void draw_connect(void) {   // Quick Connect: the code in dots, approved from the Jellyfin app
   dot_set_ground(dot, settings.ground ? DOT_GROUND_TOPCENTRE : DOT_GROUND_TOPLEFT);
   dot_ground(dot);
   dot_title(dot, "JELLYFIN");
+  if (addr_edit) { draw_address(); return; }
   int y = dot_panel(dot, 40, 96, CW, 440, "Quick Connect");
   if (jf_code[0]) {
     char spaced[16]; snprintf(spaced, sizeof spaced, "%.3s %.3s", jf_code, jf_code + 3);
@@ -1879,32 +1932,9 @@ static void draw_connect(void) {   // Quick Connect: the code in dots, approved 
     dot_text(dot, DOT_LABEL_T, connect_msg, 70, y + 322, DOT_LABEL, DOT_LEFT, CW - 60);
   } else {
     dot_text(dot, DOT_TITLE, connect_msg, 70, y + 30, DOT_TEXT, DOT_LEFT, CW - 60);
-    if (!addr_edit && !job_th) dot_text(dot, DOT_BODY_S, connect_sub, 70, y + 92, DOT_LABEL, DOT_LEFT, CW - 60);
-    if (addr_edit) {   // the address in dots, a cell a digit; the one being changed on paper, a part's leading zeros dim
-      dot_text(dot, DOT_BODY_S, connect_sub, 70, y + 92, DOT_LABEL, DOT_LEFT, CW - 60);
-      int cw = dot_text_w(dot, DOT_DISPLAY_M, "0") + 8, sep = cw * 3 / 5, lh = dot_line_h(dot, DOT_DISPLAY_M);
-      int x = 70, ty = y + 160;
-      for (int i = 0; i < ADDR_N; i++) {
-        if (i == 3 || i == 6 || i == 9 || i == 12) {
-          dot_text(dot, DOT_DISPLAY_M, i == 12 ? ":" : ".", x + sep / 2, ty, DOT_LABEL, DOT_CENTER, 0);
-          x += sep;
-        }
-        int ps = i < 12 ? i / 3 * 3 : 12, pe = i < 12 ? ps + 3 : ADDR_N, lead = i < pe - 1;
-        for (int k = ps; k <= i && lead; k++) if (addr_d[k] != '0') lead = 0;
-        int focus = i == addr_cur && !job_th;
-        if (focus) dot_rect(dot, x, ty - 4, cw, lh + 8, 12, DOT_PAPER, 255);
-        char ch[2] = { addr_d[i], 0 };
-        dot_text(dot, DOT_DISPLAY_M, ch, x + cw / 2, ty, focus ? DOT_INK : lead ? DOT_DIM : DOT_TEXT, DOT_CENTER, 0);
-        x += cw;
-      }
-      dot_text(dot, DOT_BODY_S, job_th ? "Trying it…" : "Up and down change a digit, left and right move.", 70, y + 268,
-               DOT_LABEL, DOT_LEFT, CW - 60);
-      dot_text(dot, DOT_BODY_S, "A name instead of numbers can go in Kino/jellyfin.txt.", 70, y + 306, DOT_DIM, DOT_LEFT, CW - 60);
-    }
   }
   DotHint h[3]; int n = 0;
-  if (addr_edit && !job_th) { h[n++] = (DotHint){ "A", "Connect" }; h[n++] = (DotHint){ "Y", "Search again" }; }
-  else if (!jf_code[0] && !job_th) h[n++] = (DotHint){ "A", "Try again" };
+  if (!jf_code[0] && !job_th) h[n++] = (DotHint){ "A", "Try again" };
   h[n++] = (DotHint){ "B", "Back" };
   dot_dock(dot, h, n);
 }
@@ -2288,27 +2318,24 @@ static void on_button(int b) {
     running = 0; return;
   }
   if (screen == SCR_CONNECT) {
-    if (b == BTN_B) { screen = SCR_BROWSE; return; }
+    if (b == BTN_B) { screen = SCR_BROWSE; if (!job_th) jf_reload(); return; }   // the login from before, if there was one
     if (job_th) return;
     if (addr_edit) {
       switch (b) {
-        case BTN_LEFT: if (addr_cur > 0) addr_cur--; break;
-        case BTN_RIGHT: if (addr_cur < ADDR_N - 1) addr_cur++; break;
-        case BTN_UP: case BTN_DOWN: addr_d[addr_cur] = '0' + (addr_d[addr_cur] - '0' + (b == BTN_UP ? 1 : 9)) % 10; break;
-        case BTN_Y: jf_enter(); break;   // ask the network again
-        case BTN_A: {
-          int bad = addr_part(4) < 1;
-          for (int i = 0; i < 4; i++) if (addr_part(i) > 255) bad = 1;
-          if (bad) {
+        case BTN_LEFT: case BTN_RIGHT: addr_key = addr_key / KB_COLS * KB_COLS + (addr_key % KB_COLS + (b == BTN_LEFT ? KB_COLS - 1 : 1)) % KB_COLS; break;
+        case BTN_UP: case BTN_DOWN: addr_key = (addr_key + (b == BTN_UP ? KB_ROWS - 1 : 1) * KB_COLS) % (KB_ROWS * KB_COLS); break;
+        case BTN_L1: if (addr_cur > 0) addr_cur--; break;
+        case BTN_R1: if (addr_t[addr_cur]) addr_cur++; break;
+        case BTN_A: addr_type(KEYS[addr_key]); break;
+        case BTN_X: addr_delete(); break;
+        case BTN_Y:
+          if (!addr_ok()) {
             snprintf(connect_msg, sizeof connect_msg, "That isn't an address.");
-            snprintf(connect_sub, sizeof connect_sub, "Each part goes up to 255, and the port can't be 0:");
+            snprintf(connect_sub, sizeof connect_sub, "A name like jellyfin.example.com, or numbers like 192.168.1.20");
             break;
           }
-          snprintf(jf_server, sizeof jf_server, "http://%d.%d.%d.%d:%d", addr_part(0), addr_part(1), addr_part(2), addr_part(3), addr_part(4));
-          snprintf(connect_msg, sizeof connect_msg, "%s", jf_server + 7);
           connect_manual = 1; start_job(J_CONNECT);
           break;
-        }
       }
       return;
     }
@@ -2550,7 +2577,8 @@ static void shots(const char *out) {
   screen = SCR_CONNECT; snprintf(jf_code, sizeof jf_code, "722223");
   snprintf(connect_msg, sizeof connect_msg, "Your server? http://192.168.1.20:8096"); shot(out, "jellyfin-connect");
   jf_code[0] = 0; addr_fill(); addr_edit = 1;
-  snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered."); snprintf(connect_sub, sizeof connect_sub, "Type its address instead:");
+  snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered."); snprintf(connect_sub, sizeof connect_sub, "Type its address: a name, or numbers like 192.168.1.20");
+  snprintf(addr_t, sizeof addr_t, "jellyfin.exam"); addr_cur = strlen(addr_t); addr_key = 36;
   shot(out, "jellyfin-address"); addr_edit = 0;
   if (!jf_logged_in()) return;
   // With a login in the user folder: the real libraries, the first grid, and a series opened.
@@ -2787,7 +2815,7 @@ int main(int argc, char **argv) {
           int b = e.cbutton.button;
           awake_at = SDL_GetTicks();
           if (b == BTN_MENU) menu_at = awake_at; else if (b == BTN_SELECT) select_at = awake_at; else on_button(b);
-          if (b == BTN_UP || b == BTN_DOWN || b == BTN_LEFT || b == BTN_RIGHT) { held = b; repeat_at = SDL_GetTicks() + 400; }
+          if (b == BTN_UP || b == BTN_DOWN || b == BTN_LEFT || b == BTN_RIGHT || (screen == SCR_CONNECT && addr_edit && (b == BTN_X || b == BTN_L1 || b == BTN_R1))) { held = b; repeat_at = SDL_GetTicks() + 400; }
         } else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == BTN_MENU) { if (tapped(menu_at)) on_button(BTN_MENU); }
         else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == BTN_SELECT) { if (tapped(select_at)) on_button(BTN_SELECT); }
         else if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.button == held) { held = -1; awake_at = SDL_GetTicks(); }

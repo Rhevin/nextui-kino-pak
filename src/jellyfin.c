@@ -71,6 +71,10 @@ int jf_load(const char *user_dir) {
   return jf_logged_in();
 }
 
+void jf_reload(void) {   // connecting elsewhere came to nothing: the saved server and login again
+  char p[sizeof path_cfg], *e; snprintf(p, sizeof p, "%s", path_cfg);
+  if ((e = strrchr(p, '/'))) { *e = 0; server[0] = token[0] = user_id[0] = 0; jf_load(p); }
+}
 int jf_logged_in(void) { return server[0] && token[0] && user_id[0]; }
 const char *jf_user_name(void) { return user_name; }
 void jf_logout(void) { token[0] = user_id[0] = 0; save(); }
@@ -183,7 +187,7 @@ int jf_qc_start(const char *srv, char *code, size_t n) {
   if (srv != server) server_set(srv);
   token[0] = 0;
   cJSON *j = http_json("POST", "/QuickConnect/Initiate", NULL, NULL);
-  if (!j) j = http_json("GET", "/QuickConnect/Initiate", NULL, NULL);   // servers before 10.9
+  if (!j && !jf_cert_problem()) j = http_json("GET", "/QuickConnect/Initiate", NULL, NULL);   // servers before 10.9
   int ok = j && *jstr(j, "Secret") && *jstr(j, "Code");
   if (ok) { snprintf(qc_secret, sizeof qc_secret, "%s", jstr(j, "Secret")); snprintf(code, n, "%s", jstr(j, "Code")); }
   cJSON_Delete(j);
