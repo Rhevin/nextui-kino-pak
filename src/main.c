@@ -834,6 +834,7 @@ static void stop(int ended) {
   on_bar = 0; lost_tries = 0; retry_at = 0;
   preview_source("", NULL);
   wifi_power_save(1);
+  player_drop();
   if (jf_playing || dl_playing) {
     double pos = ended ? playing_jf.runtime : player_pos();
     if (dl_playing) { if (ended) { store_set_resume(playing, -1, 0); store_save(); } else save_position(); }
