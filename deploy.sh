@@ -6,6 +6,7 @@ cd "$(dirname "$0")"
 brick ping >/dev/null
 build/build.sh
 cp build/out/kino Kino.pak/kino
+cp deps/cacert-2026-12-03.pem Kino.pak/cacert.pem   # who may sign an https:// server's certificate
 rm -rf Kino.pak/fonts && cp -r ui/dot/fonts Kino.pak/fonts
 rm -rf Kino.pak/mpv && mkdir -p Kino.pak/mpv/fonts && cp deps/NotoSans-Regular.ttf deps/NotoSans-Bold.ttf Kino.pak/mpv/fonts/ && cp deps/NotoSans-OFL.txt Kino.pak/mpv/fonts/LICENSE-NotoSans.txt   # subtitles
 rm -rf Kino.pak/licenses && cp -r licenses Kino.pak/licenses && cp LICENSE Kino.pak/LICENSE   # the program is GPL: see licenses/README.txt

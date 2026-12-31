@@ -574,6 +574,7 @@ static int job_run(void *u) {
       if (*jf_saved_server()) {
         snprintf(jf_server, sizeof jf_server, "%s", jf_saved_server());
         if (jf_qc_start(jf_server, jf_code, sizeof jf_code)) { job_result = 1; break; }
+        if (jf_cert_problem()) { job_result = jf_cert_problem() == 1 ? -4 : -5; break; }   // it's there: don't go looking for one without https instead
       }
       if (!jf_discover(jf_server, sizeof jf_server)) job_result = -2;
       else job_result = jf_qc_start(jf_server, jf_code, sizeof jf_code) ? 1 : -1;
@@ -659,7 +660,7 @@ static void jf_enter(void) {   // from the SD card root
   if (jf_offline()) { show_toast("No Wi-Fi: turn it on to use Jellyfin"); return; }
   if (!jf_logged_in()) {
     screen = SCR_CONNECT; jf_code[0] = 0; addr_edit = connect_manual = 0;
-    snprintf(connect_msg, sizeof connect_msg, "Looking for Jellyfin on the network…");
+    connect_sub[0] = 0; snprintf(connect_msg, sizeof connect_msg, "Looking for Jellyfin on the network…");
     start_job(J_CONNECT);
     return;
   }
@@ -703,6 +704,9 @@ static void job_finished(void) {
       addr_fill(); addr_edit = 1;
       snprintf(connect_msg, sizeof connect_msg, "No Jellyfin server answered.");
       snprintf(connect_sub, sizeof connect_sub, "Type its address instead:");
+    } else if (job_result <= -4) {   // https, and its certificate was refused
+      snprintf(connect_msg, sizeof connect_msg, job_result == -4 ? "The server's certificate isn't valid today." : "The server's certificate isn't trusted.");
+      snprintf(connect_sub, sizeof connect_sub, job_result == -4 ? "Is the handheld's clock right?" : "Is the address in Kino/jellyfin.txt right?");
     } else if (job_result == -3) {   // the typed address didn't answer: change it and try again
       snprintf(connect_msg, sizeof connect_msg, "Nothing answered there.");
       snprintf(connect_sub, sizeof connect_sub, "Check the address, and that Jellyfin is running:");
@@ -994,8 +998,9 @@ static void draw_detail_jf(void) {
   if (jf_loading || !nitems) {
     int all_seen = !jf_loading && jf_grid && settings.sort == SORT_UNWATCHED;
     draw_thumb_area(70, 126, "", 1);
-    dot_text(dot, DOT_TITLE, list_fails ? jf_offline() ? "No Wi-Fi" : "No answer" : jf_loading ? "Loading…" : all_seen ? "All seen" : "Nothing here", 70, 366 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
-    if (list_fails) dot_text(dot, DOT_BODY_S, "Asking Jellyfin again…", 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
+    int bad = list_fails ? jf_cert_problem() : 0;   // https: the certificate was refused
+    dot_text(dot, DOT_TITLE, list_fails ? jf_offline() ? "No Wi-Fi" : bad == 1 ? "Wrong date?" : bad ? "Not trusted" : "No answer" : jf_loading ? "Loading…" : all_seen ? "All seen" : "Nothing here", 70, 366 - DY_SHORT, DOT_TEXT, DOT_LEFT, 360);
+    if (list_fails) dot_text(dot, DOT_BODY_S, bad == 1 ? "Check the clock" : bad ? "The server's certificate" : "Asking Jellyfin again…", 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
     else if (all_seen) dot_text(dot, DOT_BODY_S, "Press SELECT to show everything.", 70, 420 - DY_SHORT, DOT_LABEL, DOT_LEFT, 360);
     return;
   }
@@ -1874,6 +1879,7 @@ static void draw_connect(void) {   // Quick Connect: the code in dots, approved 
     dot_text(dot, DOT_LABEL_T, connect_msg, 70, y + 322, DOT_LABEL, DOT_LEFT, CW - 60);
   } else {
     dot_text(dot, DOT_TITLE, connect_msg, 70, y + 30, DOT_TEXT, DOT_LEFT, CW - 60);
+    if (!addr_edit && !job_th) dot_text(dot, DOT_BODY_S, connect_sub, 70, y + 92, DOT_LABEL, DOT_LEFT, CW - 60);
     if (addr_edit) {   // the address in dots, a cell a digit; the one being changed on paper, a part's leading zeros dim
       dot_text(dot, DOT_BODY_S, connect_sub, 70, y + 92, DOT_LABEL, DOT_LEFT, CW - 60);
       int cw = dot_text_w(dot, DOT_DISPLAY_M, "0") + 8, sep = cw * 3 / 5, lh = dot_line_h(dot, DOT_DISPLAY_M);
@@ -2716,6 +2722,7 @@ int main(int argc, char **argv) {
   snprintf(cwd, sizeof cwd, "%s", home);
   depth = strcmp(home, root) ? 1 : 0;   // in Videos, one level under the card (B goes up to it)
 
+  { char ca[1200]; snprintf(ca, sizeof ca, "%s/cacert.pem", pak); setenv("SSL_CERT_FILE", ca, 0); }   // for https:// servers, before any thread starts
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
   dot_screen_detect(); grid_fit();   // Brick/RG35XX/RG40XX 1024x768, Smart Pro 1280x720, RG34XX 1152x768, CubeXX 1024x1024

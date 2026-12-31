@@ -359,6 +359,7 @@ int player_init(SDL_Renderer *r, int audio, const char *mpv_dir) {
   // 15 s instead of 60 so Kino can open the stream again, and playback waits for 3 s of film before it carries on.
   mpv_set_option_string(mpv, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=8");
   mpv_set_option_string(mpv, "network-timeout", "15");
+  mpv_set_option_string(mpv, "tls-verify", "yes");   // https: only a server whose certificate holds gets the key in the address
   mpv_set_option_string(mpv, "cache", "yes");
   mpv_set_option_string(mpv, "cache-pause-wait", "3");
   // KINO_CACHE_SECS=10: read only that far ahead (test/net.sh), so a slow or broken network shows within seconds

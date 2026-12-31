@@ -25,6 +25,7 @@ int jf_discover(char *server, size_t n);           // asks the LAN (UDP 7359); 1
 const char *jf_saved_server(void);                 // jellyfin.txt's server= (last login, or written by hand), or ""
 // Quick Connect: start shows a 6-digit code for the user to approve in the Jellyfin app or web UI.
 int jf_qc_start(const char *server, char *code, size_t n);
+int jf_cert_problem(void);                         // https: the last request's certificate: 0 fine, 1 not valid on this date (or the clock is wrong), 2 not trusted
 int jf_qc_poll(void);                              // 1 approved and logged in (saved), 0 not yet, -1 failed
 
 // The Jellyfin root: "Continue watching" and "Next up" (when not empty, ids "resume"/"nextup", type "Special"),

@@ -115,4 +115,4 @@ Release after step 3. Tests run against the fake server (breaks, slow, full card
 
 ## Left out for now
 
-Downloading with Kino closed, several sound tracks in Small, and https servers (Kino has no TLS yet).
+Downloading with Kino closed, and several sound tracks in Small.

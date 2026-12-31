@@ -26,7 +26,8 @@ static int nsubs;
 static char server[256], user_id[64], user_name[128], token[128], device_id[40], qc_secret[160], path_cfg[1100];
 
 // The server in jellyfin.txt: from the last login, or written there by hand when discovery can't find it
-// ("server=192.168.1.20" is enough: http:// and Jellyfin's port 8096 are added when no scheme is given).
+// ("server=192.168.1.20" is enough: http:// and Jellyfin's port 8096 are added when no scheme is given;
+// "server=https://jellyfin.example.com" for one behind https).
 const char *jf_saved_server(void) { return server; }
 
 static void server_set(const char *s) {
@@ -85,6 +86,9 @@ void jf_auth_headers(char *out, size_t n) {
 
 // The download thread's: quitting doesn't wait for the server. By thread id, not _Thread_local: thread-local data moves
 // what the Brick's video engine library looks for (android_guard in src/cedar/cedardec.c), and it's software decoding then.
+static SDL_atomic_t cert_bad;   // the last request's: 0 fine, 1 not valid on this date, 2 refused (build/ffmpeg-tls.py gives these errors)
+int jf_cert_problem(void) { return SDL_AtomicGet(&cert_bad); }
+
 static const AVIOInterruptCB *http_cb; static SDL_threadID http_cb_thread;
 static char *http(const char *method, const char *path, const char *body, int *err) {
   char url[2600], hdr[600], *hex = NULL;
@@ -108,6 +112,7 @@ static char *http(const char *method, const char *path, const char *body, int *e
   int r = avio_open2(&io, url, AVIO_FLAG_READ, SDL_ThreadID() == http_cb_thread ? http_cb : NULL, &o);
   av_dict_free(&o); free(hex);
   if (err) *err = r;
+  SDL_AtomicSet(&cert_bad, r == AVERROR(EKEYEXPIRED) ? 1 : r == AVERROR(EKEYREJECTED) ? 2 : 0);
   static SDL_atomic_t last;   // a lasting outage: one line, not one for every try. The path without its query: that can hold a secret
   if (SDL_AtomicSet(&last, r < 0 ? r : 0) != r && r < 0)
     fprintf(stderr, "jellyfin: %s %.*s: %s (Wi-Fi %s, %d dBm)\n", method, (int)strcspn(path, "?"), path, av_err2str(r),

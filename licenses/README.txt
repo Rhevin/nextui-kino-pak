@@ -4,7 +4,8 @@ Kino's own code (src/, apart from src/vendor) is MIT: see LICENSE next to this f
 
 The kino program in this pak is built with these libraries, linked into it:
 
-  FFmpeg 9.1        LGPL 2.1+, built with --enable-gpl (GPL filters): GPL 2+               LICENSE-FFmpeg.md
+  FFmpeg 9.1        LGPL 2.1+, built with --enable-gpl --enable-version3: GPL 3+           LICENSE-FFmpeg.md
+  OpenSSL 3.5.10    Apache License 2.0                                                     LICENSE-OpenSSL.txt
   libplacebo 7.387  LGPL 2.1+                                                              LICENSE-libplacebo.txt
   fast_float 9.0.2  MIT (one header, in libplacebo)                                        LICENSE-fast_float.txt
   mpv 0.42.0        GPL 2+ (libmpv)                                                        Copyright-mpv
@@ -15,8 +16,12 @@ The kino program in this pak is built with these libraries, linked into it:
   SDL2_ttf 2.24.0   zlib                                                                   LICENSE-SDL2_ttf.txt
   cJSON 1.7.19      MIT                                                                    LICENSE-cJSON
 
-Because FFmpeg (as built) and mpv are GPL, the kino program as a whole is distributed under the GNU General Public
-License, version 2 or later: COPYING.GPLv2.
+Because FFmpeg (as built) and mpv are GPL, and OpenSSL's licence goes with version 3 of it, the kino program as a whole
+is distributed under the GNU General Public License, version 3 or later: COPYING.GPLv3. (mpv's own is version 2 or
+later: COPYING.GPLv2.)
+
+cacert.pem is Mozilla's list of certificate authorities, as curl.se converts it: Mozilla Public License 2.0,
+https://www.mozilla.org/MPL/2.0/.
 
 Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved.
 

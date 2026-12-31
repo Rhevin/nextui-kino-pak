@@ -56,7 +56,9 @@ In Options, **L1 / R1** switch tabs and **X** opens the button guide.
 
 ## Troubleshooting
 
-**Jellyfin isn't found:** Kino asks the network for the server (UDP port 7359). Servers in Docker without host networking, on another subnet or VLAN, or with *Enable auto discovery* turned off in Networking don't answer. When nothing answers (or with **X Add server** on the Jellyfin row), Kino asks for the server's IP address and port instead (▲▼ change a digit, ◀▶ move, A connects) and remembers it. A name can be set in `.userdata/<platform>/Kino/jellyfin.txt` on the SD card, e.g. `server=http://jellyfin.lan:8096` (a bare `server=192.168.1.20` gets `http://` and port `8096`). `https://` doesn't work yet.
+**Jellyfin isn't found:** Kino asks the network for the server (UDP port 7359). Servers in Docker without host networking, on another subnet or VLAN, or with *Enable auto discovery* turned off in Networking don't answer. When nothing answers (or with **X Add server** on the Jellyfin row), Kino asks for the server's IP address and port instead (▲▼ change a digit, ◀▶ move, A connects) and remembers it. A name or an `https://` address can be set in `.userdata/<platform>/Kino/jellyfin.txt` on the SD card, e.g. `server=https://jellyfin.example.com` (a bare `server=192.168.1.20` gets `http://` and port `8096`). If you're already logged in to that server, only the `server=` line has to change.
+
+**The server's certificate (`https://`):** Kino only connects when the certificate is valid and signed by an authority browsers trust, such as Let's Encrypt. *Wrong date?* means the certificate isn't valid today: check the handheld's clock. *Not trusted* means the address doesn't match the certificate, or it's self-signed, which Kino doesn't accept.
 
 Open an [issue](https://github.com/evolver79/nextui-kino-pak/issues) and attach `.userdata/<platform>/logs/Kino.txt` (or `Kino.prev.txt` from the previous run). Jellyfin API keys are automatically redacted from logs.
 
@@ -79,6 +81,6 @@ Run `build/shots.sh` to render headless screenshots (`DOT_SCREEN=1280x720`, `720
 
 ## Licence
 
-Kino's own code is MIT ([LICENSE](LICENSE)). Because the distributed binary statically links GPL components (FFmpeg and mpv), **the compiled program is GPL-2.0-or-later**. Third-party licences (libass, FreeType, FriBidi, HarfBuzz, SDL2_ttf, libplacebo, fast_float, cJSON, Doto, Geist, Noto Sans) are included in `licenses/` and packaged inside `Kino.pak`.
+Kino's own code is MIT ([LICENSE](LICENSE)). Because the distributed binary statically links GPL components (FFmpeg and mpv), and OpenSSL, whose licence goes with version 3 of the GPL, **the compiled program is GPL-3.0-or-later**. Third-party licences (OpenSSL, libass, FreeType, FriBidi, HarfBuzz, SDL2_ttf, libplacebo, fast_float, cJSON, Doto, Geist, Noto Sans) are included in `licenses/` and packaged inside `Kino.pak`.
 
 Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds build/out/kino for NextUI (tg5040 and h700) in an x86_64 Debian bullseye container cross-compiling to arm64.
-# The first run also builds FFmpeg, libass and libmpv as static libraries (build/deps.sh); later runs reuse them.
+# The first run also builds OpenSSL, FFmpeg, libass and libmpv as static libraries (build/deps.sh); later runs reuse them.
 # SDL2_ttf is linked statically too, so the binary needs only the device's SDL2, ALSA, zlib and libc.
 set -e
 cd "$(dirname "$0")/.."
@@ -14,7 +14,7 @@ aarch64-linux-gnu-gcc -O2 -Wall -o build/out/kino src/*.c src/vendor/cJSON.c ui/
   -Iui/dot/src -Ibuild/out/prefix/include $(pkg-config --cflags sdl2) \
   -Lbuild/out/prefix/lib -lmpv -lass -lharfbuzz -lfribidi \
   -l:libSDL2_ttf.a -lfreetype \
-  -lplacebo -lavfilter -lavformat -lavcodec -lswresample -lswscale -lavutil \
+  -lplacebo -lavfilter -lavformat -lavcodec -lswresample -lswscale -lavutil -lssl -lcrypto \
   $(pkg-config --libs sdl2) -lasound -lz -lstdc++ -latomic -lpthread -ldl -lrt -lm
 # only android_guard in cedardec.c may be thread-local: more moves it, and the TrimUIs fall back to software decoding
 tls=$(aarch64-linux-gnu-readelf -lW build/out/kino | awk "/ TLS /{print \$6}")

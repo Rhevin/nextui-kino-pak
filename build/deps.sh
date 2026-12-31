@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs inside the build container: builds FreeType, FriBidi, HarfBuzz, libass, SDL2_ttf, libplacebo, FFmpeg and libmpv as
+# Runs inside the build container: builds FreeType, FriBidi, HarfBuzz, libass, SDL2_ttf, libplacebo, OpenSSL, FFmpeg and libmpv as
 # static libraries into build/out/prefix. Each version is built once; delete build/out/prefix/.<name>-<version> to build it again.
 set -e
 P=/w/build/out/prefix
@@ -68,21 +68,33 @@ if [ ! -f $P/.libplacebo-7.387.0 ]; then
   ninja -C build >/dev/null && ninja -C build install >/dev/null && touch $P/.libplacebo-7.387.0 || exit 1
 fi
 
+# For https:// servers. OpenSSL and not the smaller mbedTLS: opening a connection takes it about a quarter of the work, and every
+# cover is one. no-atexit: Kino quits without waiting for its threads, which may still be using it. It reads no openssl.cnf.
+if [ ! -f $P/.openssl-3.5.10 ]; then
+  unpack openssl-3.5.10 openssl-3.5.10.tar.gz && cd $S/openssl-3.5.10
+  ./Configure linux-aarch64 --cross-compile-prefix=aarch64-linux-gnu- --prefix=$P --libdir=lib --openssldir=/nonexistent \
+    no-shared no-tests no-apps no-docs no-engine no-dso no-module no-legacy no-quic no-cmp no-cms no-ct no-ts no-srp no-psk no-comp \
+    no-atexit no-autoload-config enable-ec_nistp_64_gcc_128 -fPIC >/dev/null
+  make -s $J build_libs >/dev/null && make -s install_dev >/dev/null && touch $P/.openssl-3.5.10 || exit 1
+fi
+
+TLS=$(cksum < /w/build/ffmpeg-tls.py | cut -d' ' -f1)   # a changed patch builds FFmpeg again
 CEDAR=$(cksum < /w/src/cedar/cedardec.c | cut -d' ' -f1)   # a changed decoder builds FFmpeg again
-if [ ! -f $P/.ffmpeg-9.1-$CEDAR ]; then
+if [ ! -f $P/.ffmpeg-9.1-$CEDAR-$TLS ]; then
   unpack ffmpeg-9.1 ffmpeg-9.1.tar.xz && cd $S/ffmpeg-9.1
   # Kino's decoders on the Brick's video engine (src/cedar): after FFmpeg's own, so those stay the default.
   cp /w/src/cedar/cedardec.c libavcodec/
   sed -i '0,/^\/\* external libraries \*\//s//extern const FFCodec ff_h264_cedar_decoder;\nextern const FFCodec ff_hevc_cedar_decoder;\n&/' libavcodec/allcodecs.c
   sed -i '/^OBJS-\$(CONFIG_H264_V4L2M2M_DECODER)/a OBJS-$(CONFIG_H264_CEDAR_DECODER)      += cedardec.o\nOBJS-$(CONFIG_HEVC_CEDAR_DECODER)      += cedardec.o' libavcodec/Makefile
+  python3 -I /w/build/ffmpeg-tls.py libavformat/tls_openssl.c || exit 1
   # Every decoder, demuxer, parser and filter; nothing that writes, no devices, no hwaccels (the engine is cedardec).
-  # Network on (http, hls: Jellyfin on the LAN); no TLS yet.
-  ./configure --prefix=$P --enable-static --disable-shared --enable-gpl --enable-pic \
-    --enable-cross-compile --arch=aarch64 --target-os=linux --cross-prefix=aarch64-linux-gnu- --pkg-config=pkg-config \
+  # Network on (http, https, hls: Jellyfin). OpenSSL 3 and the GPL need version 3 of the GPL.
+  ./configure --prefix=$P --enable-static --disable-shared --enable-gpl --enable-version3 --enable-openssl --enable-pic \
+    --enable-cross-compile --arch=aarch64 --target-os=linux --cross-prefix=aarch64-linux-gnu- --pkg-config=pkg-config --pkg-config-flags=--static \
     --disable-programs --disable-doc --disable-debug --disable-encoders --disable-muxers --disable-devices \
     --disable-hwaccels --disable-vaapi --disable-vdpau --disable-xlib --disable-libxcb --disable-sdl2 \
     --disable-iconv --disable-lzma --disable-bzlib --enable-network --enable-zlib >/dev/null
-  make -s $J >/dev/null && make -s install >/dev/null && touch $P/.ffmpeg-9.1-$CEDAR || exit 1
+  make -s $J >/dev/null && make -s install >/dev/null && touch $P/.ffmpeg-9.1-$CEDAR-$TLS || exit 1
 fi
 
 YUV=$(cksum < /w/build/mpv-sw-yuv.py | cut -d' ' -f1)   # a changed patch builds mpv again
