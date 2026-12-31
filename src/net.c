@@ -46,7 +46,8 @@ static Conn *take(const char *host) {
   return c;
 }
 
-static char *body_of(URLContext *h, size_t max, size_t *len, int *err, int *over) {   // over: the connection ended with it
+// over: the connection ended with it. none_ok: no body at all is an answer too, Jellyfin's to a report (204)
+static char *body_of(URLContext *h, size_t max, int none_ok, size_t *len, int *err, int *over) {
   size_t n = 0, cap = 16384; char *b = malloc(cap); int got;
   for (;;) {
     if (n > max) { got = AVERROR_INVALIDDATA; break; }   // no real answer is that long
@@ -54,7 +55,7 @@ static char *body_of(URLContext *h, size_t max, size_t *len, int *err, int *over
     if ((got = ffurl_read2(h, (uint8_t *)b + n, 8192)) <= 0) break;
     n += got;
   }
-  *over = got == AVERROR(EIO) && n && ffurl_size(h) < 0;   // no length given: it's the end, as far as anyone can tell
+  *over = got == AVERROR(EIO) && (n || none_ok) && ffurl_size(h) < 0;   // no length given: it's the end, as far as anyone can tell
   if (got < 0 && got != AVERROR_EOF && !*over) { *err = got; free(b); return NULL; }
   b[n] = 0; *len = n; *err = 0;
   return b;
@@ -78,7 +79,7 @@ char *net_fetch(const char *url, const AVDictionary *opts, int keep, const AVIOI
     }
     av_dict_free(&o);
     int over = 0;
-    if (*err >= 0) b = body_of(*h, max, len, err, &over);
+    if (*err >= 0) b = body_of(*h, max, !keep, len, err, &over);
     if (!b || !c || over || av_dict_get(opts, "post_data", NULL, 0)) ffurl_closep(h);   // after a POST, FFmpeg would send its body with the next request too
     if (b || !again || is_http_error(*err) || *err == AVERROR(ETIMEDOUT) || *err == AVERROR_INVALIDDATA || *err == AVERROR_EXIT) break;
   }
