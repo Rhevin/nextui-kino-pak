@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -33,6 +34,11 @@ static int backlight(unsigned long request, int v) {   // 0x102 sets the panel's
   return r;
 }
 
+int sleep_hdmi(void) {   // plugged into a TV ("HDMI=1"): NextUI stays awake then too
+  char b[32] = ""; FILE *f = fopen("/sys/class/extcon/hdmi/state", "re");
+  if (f) { if (!fgets(b, sizeof b, f)) b[0] = 0; fclose(f); }
+  return strstr(b, "=1") != NULL || atoi(b) > 0;
+}
 int sleep_charging(void) { return rd(SUPPLY "axp2202-usb/online") == 1 && rd(SUPPLY "axp2202-battery/time_to_full_now") > 0; }
 
 static void screen(int on) {

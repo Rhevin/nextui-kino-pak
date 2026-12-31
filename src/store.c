@@ -10,7 +10,7 @@ static Res *res;
 static int nres, capres, dirty;
 static char user[1024];
 
-Settings settings = { ASPECT_NOBARS, 0, 0, DEINT_AUTO, 1, 0, 1, FILTER_NONE, SORT_NAME, 0, QUALITY_4, SUBSIZE_M, "eng", "", "", "", 1, 0, DIM_OFF, 0, 0, 3 };
+Settings settings = { ASPECT_NOBARS, 0, 0, DEINT_AUTO, 1, 0, 1, FILTER_NONE, SORT_NAME, 0, QUALITY_4, SUBSIZE_M, "eng", "", "", "", 1, 0, DIM_OFF, 0, 0, 0, 3 };
 const char *DIM_NAMES[NDIM] = { "Off", "Low", "Medium", "High" };
 // Subtitle size: mpv's sub-scale on Kino's 54 (it scales styled ASS subtitles too, which a font size alone wouldn't)
 const char *SUBSIZE_NAMES[NSUBSIZE] = { "S", "M", "L", "XL" };
@@ -52,6 +52,7 @@ static void settings_load(void) {
     else if (!strcmp(k, "dim") && v >= 0 && v < NDIM) settings.dim = v;
     else if (!strcmp(k, "dlorig")) settings.dlorig = !!v;
     else if (!strcmp(k, "hidden")) settings.hidden = !!v;
+    else if (!strcmp(k, "list")) settings.list = !!v;
     else if (!strcmp(k, "pausesleep") && v >= 0 && v <= PAUSESLEEP_MAX) settings.pausesleep = v;
     else if (!strcmp(k, "recent") && v >= 0 && v <= RECENT_MAX) settings.recent = v;
     else if (!strcmp(k, "ground")) settings.ground = !!v;
@@ -68,11 +69,11 @@ static void settings_load(void) {
 void settings_save(void) {
   char p[1100]; snprintf(p, sizeof p, "%s/settings.txt", user);
   FILE *f = fopen(p, "w"); if (!f) return;
-  fprintf(f, "aspect=%d\nbrightness=%d\ncontrast=%d\ndeinterlace=%d\nsubtitles=%d\nprefer1=%s\nprefer2=%s\naprefer1=%s\naprefer2=%s\nautonext=%d\nground=%d\nhwdec=%d\nfilter=%d\nsort=%d\nintro=%d\nquality=%d\nsubsize=%d\ndim=%d\ndlorig=%d\nhidden=%d\npausesleep=%d\nrecent=%d\n",
+  fprintf(f, "aspect=%d\nbrightness=%d\ncontrast=%d\ndeinterlace=%d\nsubtitles=%d\nprefer1=%s\nprefer2=%s\naprefer1=%s\naprefer2=%s\nautonext=%d\nground=%d\nhwdec=%d\nfilter=%d\nsort=%d\nintro=%d\nquality=%d\nsubsize=%d\ndim=%d\ndlorig=%d\nhidden=%d\nlist=%d\npausesleep=%d\nrecent=%d\n",
           settings.aspect, settings.brightness, settings.contrast, settings.deint, settings.subs,
           *settings.prefer1 ? settings.prefer1 : "-", *settings.prefer2 ? settings.prefer2 : "-",
           *settings.aprefer1 ? settings.aprefer1 : "-", *settings.aprefer2 ? settings.aprefer2 : "-", settings.autonext,
-          settings.ground, settings.hwdec, settings.filter, settings.sort, settings.intro, settings.quality, settings.subsize, settings.dim, settings.dlorig, settings.hidden, settings.pausesleep, settings.recent);
+          settings.ground, settings.hwdec, settings.filter, settings.sort, settings.intro, settings.quality, settings.subsize, settings.dim, settings.dlorig, settings.hidden, settings.list, settings.pausesleep, settings.recent);
   fclose(f);
 }
 

@@ -30,6 +30,7 @@ static int npend;
 // engine) the whole UI froze with it, buttons and quitting included.
 enum { O_POS = 1, O_DUR, O_WAIT, O_IDLE, O_PAUSE, O_BUFPCT, O_CEND, O_SPEED, O_CDUR, O_DW, O_DH, O_IL, O_SID, O_SLANG, O_SNUM,
        O_TRACKS, R_DEC = 100, R_CODEC };
+static int undrawn;   // mpv has a picture that isn't drawn yet
 static struct { double pos, dur, cend, cdur; int wait, idle, pause, il; int64_t bufpct, speed, dw, dh; char matrix[16], levels[16]; int subs;
                 char sid[16], slang[16], snum[16]; } o;
 // Subtitle tracks as Kino sees them, and Kino choosing one by the Prefer languages (mpv's own slang only picks among
@@ -277,11 +278,12 @@ static void crop_update(const unsigned char *px, int pitch, int w, int h) {
 static void log_redacted(const char *prefix, const char *text) {
   char out[2048]; size_t n = 0;
   static const char *keys[] = { "apikey=", "api_key=", "token=", "x-emby-token=" };
-  for (const char *p = text; *p && n < sizeof out - 8; ) {
+  for (const char *p = text; *p && n < sizeof out - 20; ) {
     int hit = 0;
     for (unsigned k = 0; k < sizeof keys / sizeof *keys && !hit; k++)
       if (!strncasecmp(p, keys[k], strlen(keys[k]))) {
         size_t l = strlen(keys[k]); memcpy(out + n, p, l); n += l; p += l;
+        if (*p == '"') out[n++] = *p++;   // Token="...", as in the login header
         while (*p && !strchr("&'\" \n,", *p)) p++;
         memcpy(out + n, "…", strlen("…")); n += strlen("…"); hit = 1;
       }
@@ -423,7 +425,7 @@ void player_open(const char *path, double start, int again) {
   mpv_command_async(mpv, 0, v);
   o.pause = again;
   o_reset();
-  active = 1; stopping = 0; frames = 0; deint_checked = 0; crop_reset();
+  active = 1; stopping = 0; frames = 0; undrawn = 0; deint_checked = 0; crop_reset();
   nst = 0; sub_by_hand = 0;   // a new film: Kino chooses its subtitle again
   nat = 0; audio_by_hand = 0; aid_now = 0;
   last_pos = start > 0 ? start : 0; last_dur = 0;
@@ -515,9 +517,11 @@ static Uint32 accent_of_yuv(const unsigned char *y, int pitch, int w, int h) {
 int player_frame(void) {
   if (!pending) return 0;
   pending = 0;
-  if (!(mpv_render_context_update(rctx) & MPV_RENDER_UPDATE_FRAME)) return 0;
+  if (mpv_render_context_update(rctx) & MPV_RENDER_UPDATE_FRAME) undrawn = 1;
+  if (!undrawn) return 0;
   int64_t vw = o.dw, vh = o.dh;
-  if (vw <= 0 || vh <= 0) return 0;
+  if (vw <= 0 || vh <= 0) { pending = 1; return 0; }   // its size comes in a moment: a film opened paused has only this one picture
+  undrawn = 0;
   // The frame is drawn in the shape it is shown in. 4:3, 16:9 and Stretch change the film's shape: mpv stretches the
   // picture inside (keepaspect off) but draws the subtitles in true proportions, so they never get squeezed. Before,
   // the frame was drawn in the film's shape and stretched afterwards, subtitles and all.
