@@ -112,8 +112,8 @@ static char *http(const char *method, const char *path, const char *body, int *e
     av_dict_set(&o, "content_type", "application/json", 0);
     av_dict_set(&o, "method", "POST", 0);
   }
-  AVIOContext *io = NULL;
-  int r = avio_open2(&io, url, AVIO_FLAG_READ, SDL_ThreadID() == http_cb_thread ? http_cb : NULL, &o);
+  int r, keep = !strcmp(method, "GET") || strstr(path, "/PlaybackInfo") != NULL;
+  char *out = net_fetch(url, o, keep, SDL_ThreadID() == http_cb_thread ? http_cb : NULL, 32 << 20, NULL, &r);
   av_dict_free(&o); free(hex);
   if (err) *err = r;
   SDL_AtomicSet(&cert_bad, r == AVERROR(EKEYEXPIRED) ? 1 : r == AVERROR(EKEYREJECTED) ? 2 : 0);
@@ -121,18 +121,6 @@ static char *http(const char *method, const char *path, const char *body, int *e
   if (SDL_AtomicSet(&last, r < 0 ? r : 0) != r && r < 0)
     fprintf(stderr, "jellyfin: %s %.*s: %s (Wi-Fi %s, %d dBm)\n", method, (int)strcspn(path, "?"), path, av_err2str(r),
             wifi_state() == WIFI_OFF ? "off" : "on", wifi_dbm());
-  if (r < 0) return NULL;
-  size_t len = 0, cap = 8192;
-  char *out = malloc(cap);
-  for (;;) {
-    if (len > 32 << 20) { free(out); avio_closep(&io); if (err) *err = AVERROR_INVALIDDATA; return NULL; }   // no real answer is that long
-    if (len + 4096 + 1 > cap) out = realloc(out, cap *= 2);
-    int got = avio_read(io, (unsigned char *)out + len, 4096);
-    if (got <= 0) break;
-    len += got;
-  }
-  out[len] = 0;
-  avio_closep(&io);
   return out;
 }
 

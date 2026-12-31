@@ -2,6 +2,7 @@
 // browser never waits. Facts are kept in <cache>/info.txt, thumbnails in <cache>/thumbs/<hash>.rgb (accent + RGB24).
 // Entries are only removed on the main thread (in media_want), so pointers handed out stay valid for that frame.
 #include "kino.h"
+#include "jellyfin.h"   // jf_auth_headers
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libswscale/swscale.h>
@@ -72,16 +73,51 @@ static void scale_cover(AVFrame *f, uint8_t *dst, int TW, int TH) {
   free(tmp);
 }
 
+// Jellyfin's covers come whole, over a kept connection (net.c), and are read from memory.
+typedef struct { uint8_t *b; size_t n, at; } Mem;
+static int mem_read(void *u, uint8_t *buf, int size) {
+  Mem *m = u; size_t left = m->n - m->at; if (!left) return AVERROR_EOF;
+  if ((size_t)size > left) size = left;
+  memcpy(buf, m->b + m->at, size); m->at += size; return size;
+}
+static int64_t mem_seek(void *u, int64_t off, int whence) {
+  Mem *m = u; if (whence & AVSEEK_SIZE) return m->n;
+  whence &= ~AVSEEK_FORCE; off += whence == SEEK_CUR ? (int64_t)m->at : whence == SEEK_END ? (int64_t)m->n : 0;
+  if (off < 0 || off > (int64_t)m->n) return AVERROR(EINVAL);
+  return m->at = off;
+}
+static int stop_waiting(void *u) { (void)u; return quitting; }
+static int open_cover(AVFormatContext **fc, const char *url, Mem *m) {
+  char h[700]; jf_auth_headers(h, sizeof h);
+  AVDictionary *o = NULL; av_dict_set(&o, "headers", h, 0); av_dict_set(&o, "timeout", "15000000", 0);
+  AVIOInterruptCB cb = { stop_waiting, NULL }; int e;
+  m->b = (uint8_t *)net_fetch(url, o, 1, &cb, 16 << 20, &m->n, &e); m->at = 0;
+  av_dict_free(&o);
+  if (!m->b) return e;
+  *fc = avformat_alloc_context();
+  (*fc)->pb = avio_alloc_context(av_malloc(16384), 16384, 0, m, mem_read, NULL, mem_seek);
+  AVIOContext *pb = (*fc)->pb;
+  if ((e = avformat_open_input(fc, NULL, NULL, NULL)) < 0) { av_freep(&pb->buffer); avio_context_free(&pb); free(m->b); m->b = NULL; }
+  return e;
+}
+static void close_cover(AVFormatContext **fc, Mem *m) {
+  AVIOContext *pb = m->b ? (*fc)->pb : NULL;
+  avformat_close_input(fc);
+  if (pb) { av_freep(&pb->buffer); avio_context_free(&pb); }
+  free(m->b);
+}
+
 // Facts, and with rgb != NULL a picture from 10% in (at most 5 minutes in).
 static void probe(const char *path, MediaInfo *mi, uint8_t **rgb, int TW, int TH) {
   memset(mi, 0, sizeof *mi);
   mi->known = -1;
   AVFormatContext *fc = NULL;
-  if (avformat_open_input(&fc, path, NULL, NULL) < 0) return;
-  if (avformat_find_stream_info(fc, NULL) < 0) { avformat_close_input(&fc); return; }
+  Mem m = { 0 };
+  if ((!strncmp(path, "http", 4) && strstr(path, "/Images/") ? open_cover(&fc, path, &m) : avformat_open_input(&fc, path, NULL, NULL)) < 0) return;
+  if (avformat_find_stream_info(fc, NULL) < 0) { close_cover(&fc, &m); return; }
   const AVCodec *dec = NULL;
   int vs = av_find_best_stream(fc, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0);
-  if (vs < 0) { avformat_close_input(&fc); return; }
+  if (vs < 0) { close_cover(&fc, &m); return; }
   AVCodecParameters *par = fc->streams[vs]->codecpar;
   mi->known = 1;
   mi->duration = fc->duration > 0 ? fc->duration / (double)AV_TIME_BASE : 0;
@@ -112,7 +148,7 @@ static void probe(const char *path, MediaInfo *mi, uint8_t **rgb, int TW, int TH
     }
     avcodec_free_context(&cc);
   }
-  avformat_close_input(&fc);
+  close_cover(&fc, &m);
 }
 
 // --- covers made from the video ---------------------------------------------------------------------------------

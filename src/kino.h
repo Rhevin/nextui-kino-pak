@@ -155,5 +155,10 @@ void player_sub_above(int pct);            // subtitles no lower than pct of the
 Uint32 player_accent(void);                // dominant colour of recent frames
 void player_report(const char *file, double secs, long frames, double cpu);   // --bench line
 
+// net.c: a whole small answer (malloc'd, with a 0 after it) or NULL, *err FFmpeg's error. keep: over a connection that stays open for
+// the next; not for requests answered with nothing (204): FFmpeg would wait for a body. opts: as for avio_open2.
+struct AVDictionary; struct AVIOInterruptCB;
+char *net_fetch(const char *url, const struct AVDictionary *opts, int keep, const struct AVIOInterruptCB *cb, size_t max, size_t *len, int *err);
+
 // volkeys.c: when a volume button was last pressed or let go (SDL_GetTicks, 0: never); down: whether one is down now
 Uint32 volume_buttons(int *down);
