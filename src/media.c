@@ -1,6 +1,6 @@
 // File facts (length, size, codec, sound) and thumbnails, worked out with FFmpeg on one background thread so the
 // browser never waits. Facts are kept in <cache>/info.txt, thumbnails in <cache>/thumbs/<hash>.rgb (accent + RGB24).
-// Entries are only removed on the main thread (in media_want), so pointers handed out stay valid for that frame.
+// Pictures are only freed on the main thread (in media_want), so pointers handed out stay valid for that frame.
 #include "kino.h"
 #include "jellyfin.h"   // jf_auth_headers
 #include <libavcodec/avcodec.h>
@@ -40,10 +40,15 @@ static MEnt *find(const char *path) {
 }
 static MEnt *get(const char *path) {
   MEnt *e = find(path);
-  if (e || nents >= MCAP) return e;
-  e = &ents[nents++];
+  if (e) return e;
+  if (nents < MCAP) e = &ents[nents++];
+  else {   // full: the longest unused one without a picture makes room (without this the worker did the same file for ever)
+    for (int i = 0; i < nents; i++) if (!ents[i].rgb && (!e || ents[i].used < e->used)) e = &ents[i];
+    if (!e) return NULL;
+    free(e->path);
+  }
   memset(e, 0, sizeof *e);
-  e->path = strdup(path);
+  e->path = strdup(path); e->used = tick;
   return e;
 }
 
