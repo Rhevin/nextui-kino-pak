@@ -1,6 +1,6 @@
 // File facts (length, size, codec, sound) and thumbnails, worked out with FFmpeg on one background thread so the
 // browser never waits. Facts are kept in <cache>/info.txt, thumbnails in <cache>/thumbs/<hash>.rgb (accent + RGB24).
-// Entries are only removed on the main thread (in media_want), so pointers handed out stay valid for that frame.
+// Pictures are only freed on the main thread (in media_want), so pointers handed out stay valid for that frame.
 #include "kino.h"
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
+#include <malloc.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -26,6 +27,7 @@ static SDL_mutex *mx;
 static SDL_cond *cv;
 static SDL_Thread *thread;
 static int quitting;
+static volatile int cancel;   // the job at hand isn't wanted any more: a film is starting, and needs the card and the CPU
 static char want_thumb[1024], want_info[NWANT][1024], want_poster[NPOSTERS][1024];
 static int nposter;
 static int nwant;
@@ -39,11 +41,23 @@ static MEnt *find(const char *path) {
 }
 static MEnt *get(const char *path) {
   MEnt *e = find(path);
-  if (e || nents >= MCAP) return e;
-  e = &ents[nents++];
+  if (e) return e;
+  if (nents < MCAP) e = &ents[nents++];
+  else {   // full: the longest unused one without a picture makes room (without this the worker did the same file for ever)
+    for (int i = 0; i < nents; i++) if (!ents[i].rgb && (!e || ents[i].used < e->used)) e = &ents[i];
+    if (!e) return NULL;
+    free(e->path);
+  }
   memset(e, 0, sizeof *e);
-  e->path = strdup(path);
+  e->path = strdup(path); e->used = tick;
   return e;
+}
+
+static int cancelled(void *u) { (void)u; return cancel || quitting; }
+static int open_input(AVFormatContext **fc, const char *path) {
+  if (!(*fc = avformat_alloc_context())) return -1;
+  (*fc)->interrupt_callback.callback = cancelled;
+  return avformat_open_input(fc, path, NULL, NULL);
 }
 
 // --- FFmpeg ---------------------------------------------------------------------------------------------------
@@ -77,7 +91,7 @@ static void probe(const char *path, MediaInfo *mi, uint8_t **rgb, int TW, int TH
   memset(mi, 0, sizeof *mi);
   mi->known = -1;
   AVFormatContext *fc = NULL;
-  if (avformat_open_input(&fc, path, NULL, NULL) < 0) return;
+  if (open_input(&fc, path) < 0) return;
   if (avformat_find_stream_info(fc, NULL) < 0) { avformat_close_input(&fc); return; }
   const AVCodec *dec = NULL;
   int vs = av_find_best_stream(fc, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0);
@@ -102,7 +116,7 @@ static void probe(const char *path, MediaInfo *mi, uint8_t **rgb, int TW, int TH
       if (at > 1) av_seek_frame(fc, -1, (int64_t)(at * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
       AVPacket *pkt = av_packet_alloc(); AVFrame *f = av_frame_alloc();
       int got = 0;
-      for (int n = 0; n < 400 && !got && av_read_frame(fc, pkt) >= 0; n++) {
+      for (int n = 0; n < 400 && !got && !cancelled(NULL) && av_read_frame(fc, pkt) >= 0; n++) {
         if (pkt->stream_index == vs && avcodec_send_packet(cc, pkt) >= 0 && avcodec_receive_frame(cc, f) == 0) got = 1;
         av_packet_unref(pkt);
       }
@@ -152,7 +166,7 @@ static void blur_dark(const uint8_t *src, int sw, int sh, uint8_t *dst, int w, i
 
 static uint8_t *frame_cover(const char *path, int W_, int H_) {
   AVFormatContext *fc = NULL;
-  if (avformat_open_input(&fc, path, NULL, NULL) < 0) return NULL;
+  if (open_input(&fc, path) < 0) return NULL;
   uint8_t *out = NULL;
   const AVCodec *dec = NULL;
   int vs = avformat_find_stream_info(fc, NULL) < 0 ? -1 : av_find_best_stream(fc, AVMEDIA_TYPE_VIDEO, -1, -1, &dec, 0);
@@ -165,12 +179,12 @@ static uint8_t *frame_cover(const char *path, int W_, int H_) {
     double dur = fc->duration > 0 ? fc->duration / (double)AV_TIME_BASE : 0, best_score = -1;
     AVFrame *best = NULL, *f = av_frame_alloc();
     AVPacket *pkt = av_packet_alloc();
-    for (int k = 0; k < 4; k++) {
+    for (int k = 0; k < 4 && !cancelled(NULL); k++) {
       if (dur > 4) av_seek_frame(fc, -1, (int64_t)(dur * (.15 + .2 * k) * AV_TIME_BASE), AVSEEK_FLAG_BACKWARD);
       else if (k) break;
       avcodec_flush_buffers(cc);
       int got = 0;
-      for (int n = 0; n < 400 && !got && av_read_frame(fc, pkt) >= 0; n++) {
+      for (int n = 0; n < 400 && !got && !cancelled(NULL) && av_read_frame(fc, pkt) >= 0; n++) {
         if (pkt->stream_index == vs && avcodec_send_packet(cc, pkt) >= 0 && avcodec_receive_frame(cc, f) == 0) got = 1;
         av_packet_unref(pkt);
       }
@@ -179,6 +193,7 @@ static uint8_t *frame_cover(const char *path, int W_, int H_) {
       if (sc > best_score) { best_score = sc; av_frame_free(&best); best = av_frame_clone(f); }
       av_frame_unref(f);
     }
+    if (cancelled(NULL)) av_frame_free(&best);   // not the best of four: don't keep it
     if (best) {
       out = malloc((size_t)W_ * H_ * 3);
       uint8_t small[16 * 24 * 3];   // the backdrop: the frame filling the cover, tiny, scaled back up dark
@@ -275,6 +290,7 @@ static int worker(void *u) {
     MEnt *had = find(job);
     int frame = !strncmp(job, "frame:", 6);   // a cover made from the video (no facts of its own)
     int need_info = !frame && (!had || !had->info.known);
+    cancel = 0;
     SDL_UnlockMutex(mx);
 
     MediaInfo mi = { 0 }; uint8_t *rgb = NULL; Uint32 acc = DEFAULT_ACCENT;
@@ -299,7 +315,10 @@ static int worker(void *u) {
       }
     }
 
+    malloc_trim(0);   // the fonts inside an MKV can be over 100 MB: back to the system, not kept for later
+
     SDL_LockMutex(mx);
+    if (cancelled(NULL)) { free(rgb); continue; }   // half done: again when it's wanted again
     MEnt *e = get(job);
     if (e) {
       if (need_info) { e->info = mi; if (mi.known == 1) info_append(job, &mi); }
@@ -344,6 +363,7 @@ void media_want(const char *thumb_path, const char **info_paths, int n) {
     for (int i = 0; i < nents; i++) if (ents[i].rgb && (!old || ents[i].used < old->used)) old = &ents[i];
     free(old->rgb); old->rgb = NULL; old->thumb = 0; held--;
   }
+  if (!want_thumb[0] && !nwant && !nposter) cancel = 1;
   SDL_CondSignal(cv);
   SDL_UnlockMutex(mx);
 }
@@ -355,6 +375,7 @@ void media_want_posters(const char **urls, int n) {
     snprintf(want_poster[i], sizeof want_poster[i], "%s", urls[i]);
     MEnt *e = find(want_poster[i]); if (e) e->used = tick;
   }
+  if (!want_thumb[0] && !nwant && !nposter) cancel = 1;
   SDL_CondSignal(cv);
   SDL_UnlockMutex(mx);
 }

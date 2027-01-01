@@ -4,6 +4,7 @@
 cd "$(dirname "$0")"
 mkdir -p "$USERDATA_PATH/Kino"
 # The log of the run before is kept as Kino.prev.txt (a problem, then Kino started again to look: still there)
+grep -aqs "^watchdog: main loop stuck" "$LOGS_PATH/Kino.txt" && cp -f "$LOGS_PATH/Kino.txt" "$LOGS_PATH/Kino.hang.txt"   # a freeze: kept for longer
 [ -f "$LOGS_PATH/Kino.txt" ] && mv -f "$LOGS_PATH/Kino.txt" "$LOGS_PATH/Kino.prev.txt"
 # The H700's video engine libraries (build/cedarc.sh); the TrimUI has its own in /usr/lib
 [ "$PLATFORM" = h700 ] && export LD_LIBRARY_PATH="$PWD/cedar-h700:$LD_LIBRARY_PATH"
