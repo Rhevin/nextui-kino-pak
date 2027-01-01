@@ -10,7 +10,7 @@ T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
   cat "$T/f.c"; cat <<'C'
 int main(int c, char **v) {
   static const struct { const char *in, *out; int year; } t[] = {
-    { "Solo Leveling (2024)", "Solo Leveling", 2024 }, { "Dandadan (2024) [tmdbid-240411]", "Dandadan", 2024 },
+    { "Night Ferry (2024)", "Night Ferry", 2024 }, { "Show (2024) [tmdbid-1]", "Show", 2024 },
     { "Show (TV) (2011)", "Show (TV)", 2011 }, { "Show (2012-2021)", "Show (2012-2021)", 0 }, { "Film (2012) (Digital)", "Film (2012) (Digital)", 0 },
     { "Show (20", "Show (20", 0 }, { " (2024)", " (2024)", 0 }, { "2012", "2012", 0 } };
   int bad = 0; char b[256]; (void)c;
