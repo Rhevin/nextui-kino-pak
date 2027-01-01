@@ -70,7 +70,7 @@ typedef struct {
   int hidden;                                // list files and folders whose names start with a dot
   int list;                                  // libraries (covers) as a list with the info card beside it
   int recent;                                // how many films "Recently played" lists, 0: no such row
-  int pausesleep;                            // sleep after this many half minutes paused, 0: never (H700)
+  int pausesleep;                            // sleep after this many half minutes paused or in a menu, 0: never (H700)
   int sound;                                 // SOUND_*: the speaker's sound (Options > Audio)
 } Settings;
 #define RECENT_MAX 10
@@ -126,6 +126,7 @@ void player_suspend(void);                 // player_close, and waits until the 
 void player_add_sub(const char *url, const char *title, const char *lang);   // before player_open: loaded with the file
 void player_close(void);                   // stops; the caller saves the position first
 int player_active(void);
+int player_segment(int i, const char **type, double *start, double *end);   // the file's chapters, as jf_segment gives Jellyfin's
 int player_handle(SDL_Event *e);           // mpv's events; 1 when the file ended, 2 when it broke off
 int player_buffering(void);                // -1 playing; 0-100 buffered before carrying on; 101 opening or seeking
 double player_cache_secs(void);

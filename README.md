@@ -29,7 +29,7 @@ Plays films and series from the SD card (`Videos/`) or a [Jellyfin](https://jell
 - **Picture controls:** picture filters (sharpen, warm, cool, black & white, retro CRT), aspect modes (including automatic black-bar cropping), film brightness, contrast and deinterlacing.
 - **Night dim:** makes the screen darker than its lowest brightness, in three steps (**START**, or Options → Device).
 - **Recently played:** the last 3 films and episodes you played from `Videos`, in a list of their own under Jellyfin. The Library tab in Options changes how many (up to 10), or turns it off.
-- **Sleep when paused** (H700): a film paused for 30 seconds, 1 minute (the default) or 1.5 minutes puts the handheld to sleep, not while it charges, downloads or is on HDMI. The power button wakes it, with the film still paused. Options → Device changes the time, or turns it off.
+- **Sleep when idle** (H700): a paused film or a menu left alone for 30 seconds, 1 minute (the default) or 1.5 minutes puts the handheld to sleep, not while it charges, downloads or is on HDMI. The power button wakes it where it was, a film still paused. Options → Device changes the time, or turns it off.
 - **Hidden files:** the Library tab in Options can list files and folders whose names start with a dot.
 - **Performance:** Allwinner CedarC hardware decoding (H.264 / 8-bit HEVC up to 1080p) on TrimUI (`tg5040`); on H700 (`h700`) H.264 and 8-bit or 10-bit HEVC. Adapts automatically to `1024×768`, `1280×720`, `640×480`, `720×480` and `720×720` screens.
 
@@ -72,7 +72,7 @@ Put local videos in `Videos/` on the SD card (press **B** at `Videos` to browse 
 |---|---|---|
 | **A** | Open / play / resume | Pause |
 | **B** | Back (quit at top) | Stop and save position |
-| **X** | Play from start (on the Jellyfin row: add or change server) | Skip intro / recap / credits |
+| **X** | Play from start (on the Jellyfin row: add or change server) | Skip intro / recap / credits (Jellyfin's marks, or chapters named Opening / Ending in a file on the card; the button fades after 5 s, X goes on working) |
 | **Y** | Options | Options |
 | **◄ ►** | Page (list) / move (grid) | Seek ±10 s |
 | **▲** | Move up | Audio & subtitle picker |
