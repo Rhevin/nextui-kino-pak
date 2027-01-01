@@ -917,7 +917,7 @@ static void stop(int ended) {
     if (ended && settings.autonext && !strcmp(playing_jf.type, "Episode") && *playing_jf.series_id) start_job(J_NEXT);
     return;
   }
-  if (ended) { store_set_resume(playing, -1, 0); store_save(); }
+  if (ended) { store_set_resume(playing, -1, 0); store_save(); player_close(); }   // X at the credits: still open
   else {
     save_position();
     if (store_resume(playing, NULL, NULL) == RES_PARTIAL) show_toast("Saved where you stopped");
@@ -1889,7 +1889,7 @@ static void draw_options(void) {
     static const char *DIMS[NDIM] = { "OFF", "LOW", "MEDIUM", "HIGH" };
     dot_opt(dot, x, y + 3 * P, cw, "Night dim", DIMS[settings.dim], f[O_DIM]);
     static const char *SLEEPS[PAUSESLEEP_MAX + 1] = { "OFF", "30 SEC", "1 MIN", "1.5 MIN" };
-    if (h700()) dot_opt(dot, x, y + 4 * P, cw, "Sleep when paused", SLEEPS[settings.pausesleep], f[O_PAUSESLEEP]);
+    if (h700()) dot_opt(dot, x, y + 4 * P, cw, "Sleep when idle", SLEEPS[settings.pausesleep], f[O_PAUSESLEEP]);
   }
   DotHint h[] = { { "<>", "Change" }, { "L1 R1", "Section" }, { "X", "Buttons" }, { "B", "Close" } };   // A changes too
   dot_dock(dot, h, 4);
@@ -2138,31 +2138,42 @@ static void draw_help(void) {
   dot_dock(dot, h, 2);
 }
 
-// Skip: while Jellyfin's marked intro, recap, preview or end credits play, a button at the bottom right; X jumps past
-// it. The credits of an episode go to Up next instead (when that's on).
-static int skip_now(const char **label, double *to, int *credits) {
-  if (!jf_playing || !player_active() || on_bar) return 0;
+// Skip: while an intro, recap, preview or end credits play (marked by Jellyfin, or by the chapters of a file on the
+// card), a button at the bottom right; X jumps past it. done: nothing worth seeing comes after it, so X ends the film
+// (to Up next, when that's on).
+static int skip_now(const char **label, double *to, int *done) {
+  if (!player_active() || on_bar) return 0;
   double pos = player_pos(), s, e; const char *type;
-  for (int i = 0; jf_segment(i, &type, &s, &e); i++) {
+  for (int i = 0; jf_playing ? jf_segment(i, &type, &s, &e) : player_segment(i, &type, &s, &e); i++) {
     if (pos < s || pos >= e - 2) continue;
-    *to = e; *credits = !strcmp(type, "Outro");
+    int credits = !strcmp(type, "Outro"), next = jf_playing && settings.autonext && !strcmp(playing_jf.type, "Episode");
+    *to = e; *done = credits && (jf_playing ? next : e > player_duration() - 5);
     if (!strcmp(type, "Intro")) *label = "Skip intro";
     else if (!strcmp(type, "Recap")) *label = "Skip recap";
     else if (!strcmp(type, "Preview")) *label = "Skip preview";
-    else if (*credits) *label = settings.autonext && !strcmp(playing_jf.type, "Episode") ? "Next episode" : "Skip credits";
+    else if (credits) *label = next ? "Next episode" : "Skip credits";
     else continue;
     return 1;
   }
   return 0;
 }
+#define SKIP_MS 5000
 static void draw_skip(float e) {   // e: how far up the band is (the button rides above it)
-  const char *label; double to; int credits;
-  if (!skip_now(&label, &to, &credits)) return;
+  const char *label; double to; int done;
+  static double shown_for; static Uint32 shown_at;   // the song it was last shown for (its end), and since when
+  if (!skip_now(&label, &to, &done)) { if (!on_bar) shown_for = 0; return; }
+  Uint32 now = SDL_GetTicks();
+  if (to != shown_for) { shown_for = to; shown_at = now; }
+  // Five seconds, then out of the picture (X still skips); it comes back with the controls.
+  float left = ((int)(shown_at + SKIP_MS - now)) / (float)DOT_FADE_MS, a = left > 1 ? 1 : left > e ? left : e;
+  if (a <= 0) return;
+  dot_set_alpha(dot, a);
   int tw = dot_text_w(dot, DOT_UI, label), w = 16 + DOT_KEY + 14 + tw + 26, h = 80, x = RIGHT - w,
       y = 652 - DY - (int)lroundf(248 * e);
   dot_rect(dot, x, y, w, h, DOT_R_CARD, DOT_GLASS, 225);
   dot_key(dot, x + 16, y + (h - DOT_KEY) / 2, "X", 1, 0);
   dot_text(dot, DOT_UI, label, x + 16 + DOT_KEY + 14, y + (h - dot_line_h(dot, DOT_UI)) / 2, DOT_TEXT, DOT_LEFT, 0);
+  dot_set_alpha(dot, 1);
 }
 
 // Under the film's name and format, which may be up at the same time.
@@ -2379,10 +2390,10 @@ static void on_button(int b) {
   }
   if (screen == SCR_PLAY && picker_on) { picker_button(b); return; }
   if (screen == SCR_PLAY && b == BTN_UP && !on_bar) { picker_open(); return; }
-  if (screen == SCR_PLAY && b == BTN_X) {   // skip the intro, recap or credits Jellyfin marked
-    const char *label; double to; int credits;
-    if (skip_now(&label, &to, &credits)) {
-      if (credits && !strcmp(playing_jf.type, "Episode") && settings.autonext) stop(1);   // to Up next
+  if (screen == SCR_PLAY && b == BTN_X) {   // skip the intro, recap or credits
+    const char *label; double to; int done;
+    if (skip_now(&label, &to, &done)) {
+      if (done) stop(1);
       else { player_seek_to(to); overlay_until = 0; }
     }
     return;
@@ -2692,7 +2703,7 @@ static int suspend_now(void) {   // 1: a film was closed for it
   return film;
 }
 // lid: it was shut. The film stops, the screen goes dark, and after NextUI's timeout the device suspends. Comes back
-// when the lid is open, with the film paused where it was. Not lid: paused for long enough, it suspends at once.
+// when the lid is open, with the film paused where it was. Not lid: paused or in a menu for long enough, it suspends at once.
 static void go_to_sleep(int lid) {
   Uint32 t0 = SDL_GetTicks(), since = t0, wait = lid_timeout() * 1000;
   int closed = 0;
@@ -2701,7 +2712,7 @@ static void go_to_sleep(int lid) {
     player_pause(1); save_position();
     if (jf_playing) jf_report(1, playing_jf.id, player_pos(), 1);
   }
-  fprintf(stderr, lid ? "lid: shut\n" : "sleep: paused\n");
+  fprintf(stderr, lid ? "lid: shut\n" : "sleep: idle\n");
   lid_screen(0);
   if (!lid) closed = suspend_now();
   while (lid && lid_shut() && !term_asked) {
@@ -2919,10 +2930,17 @@ int main(int argc, char **argv) {
       }
       static Uint32 lid_at;
       if (SDL_GetTicks() - lid_at > 250) {
-        Uint32 volume_at = volume_buttons(NULL), rest = SDL_GetTicks() - (volume_at > awake_at ? volume_at : awake_at);
-        int pct, lid = lid_shut(), paused = h700() && settings.pausesleep && screen == SCR_PLAY && player_active() && player_paused() && !job_th &&
-                                       held < 0 && rest >= settings.pausesleep * 30000u && !lid_charging() && !lid_hdmi() && (dl_left(&pct), pct < 0);
-        if (lid || paused) { go_to_sleep(lid); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP); }
+        // Left alone: a paused film, or a menu with no film playing behind it. Counted from when it came up, not only from
+        // the last button: a film that played to its end comes back to the list long after that.
+        static Uint32 still_at;
+        int still = player_active() ? player_paused() : screen == SCR_BROWSE || screen == SCR_DOWNLOAD || screen == SCR_OPTIONS || screen == SCR_HELP;
+        if (!still) still_at = SDL_GetTicks();
+        Uint32 last = volume_buttons(NULL);
+        if (awake_at > last) last = awake_at;
+        if (still_at > last) last = still_at;
+        int pct, lid = lid_shut(), idle = h700() && settings.pausesleep && still && !job_th && held < 0 && SDL_GetTicks() - last >= settings.pausesleep * 30000u &&
+                                          !lid_charging() && !lid_hdmi() && (dl_left(&pct), pct < 0);
+        if (lid || idle) { go_to_sleep(lid); held = -1; SDL_FlushEvents(SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERBUTTONUP); }
         lid_at = SDL_GetTicks();
       }
       volume_watch();
