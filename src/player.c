@@ -418,9 +418,10 @@ void player_add_sub(const char *url, const char *title, const char *lang) {
 }
 
 void player_open(const char *path, double start, int again) {
-  // From the card: with its read-ahead full, mpv would wake for every packet to top it up. It refills at 60 s left instead.
+  // From the card: with its read-ahead full, mpv would wake for every packet to top it up. It refills at 16 MB left instead
+  // (not at a number of seconds: 32 MB of a 1080p film may never hold that many, and it would top up all the time).
   // 32 MB of it is minutes of a 480p film; mpv's own 150 MB, and 50 MB behind, are for a network.
-  char opt[192]; snprintf(opt, sizeof opt, "start=%.1f,pause=%s%s", start > 0 ? start : 0, again ? "yes" : "no", strstr(path, "://") ? "" : ",demuxer-hysteresis-secs=60,demuxer-max-bytes=32MiB,demuxer-max-back-bytes=8MiB");
+  char opt[192]; snprintf(opt, sizeof opt, "start=%.1f,pause=%s%s", start > 0 ? start : 0, again ? "yes" : "no", strstr(path, "://") ? "" : ",demuxer-hysteresis-bytes=16MiB,demuxer-max-bytes=32MiB,demuxer-max-back-bytes=8MiB");
   if (!again) keep_sid = keep_aid = -1;
   player_apply_settings();
   if (loaded) replaced++;   // the open one ends first, also when it was just stopped
