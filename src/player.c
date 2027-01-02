@@ -98,7 +98,7 @@ static void setp(const char *name, const char *val) {   // set a property withou
 static struct { double at; char title[192]; } ch[64];
 static int nch;
 // "Intro" for the opening song, "Outro" for the ending song, else NULL. By the chapter's name ("OP 2", "[Group] Ending"; "Lagu
-// Pembuka" anywhere in it), or a song's name ("Title" by Artist), which is the opening in the first half. A
+// Pembuka" anywhere in it), or a song's name ("Title" by Artist, in quotes), which is the opening in the first half. A
 // song's length only: some releases name half the episode "Credits", and a short "Intro" is often the story.
 static const char *chapter_type(const char *title, double at, double len, double dur) {
   static const struct { const char *w, *type; int min, max; } W[] = { { "opening", "Intro", 30, 150 }, { "op", "Intro", 30, 150 }, { "intro", "Intro", 70, 100 },
@@ -106,13 +106,16 @@ static const char *chapter_type(const char *title, double at, double len, double
   if (len < 30 || len > 150) return NULL;
   if (strcasestr(title, "lagu pembuka")) return "Intro";
   if (strcasestr(title, "lagu penutup")) return "Outro";
-  if (len >= 80 && len <= 100 && strstr(title, " by ")) return at < dur / 2 ? "Intro" : "Outro";
+  if (len >= 80 && len <= 100 && (strstr(title, "\" by ") || strstr(title, "” by "))) return at < dur / 2 ? "Intro" : "Outro";
   const char *e = *title == '[' ? strchr(title, ']') : NULL;
   if (e) title = e + 1;
   while (*title == ' ') title++;
   for (unsigned i = 0; i < sizeof W / sizeof *W; i++) {
     size_t n = strlen(W[i].w);
-    if (!strncasecmp(title, W[i].w, n) && !isalpha((unsigned char)title[n])) return len >= W[i].min && len <= W[i].max ? W[i].type : NULL;
+    if (strncasecmp(title, W[i].w, n) || isalpha((unsigned char)title[n])) continue;
+    const char *rest = title + n; while (*rest == ' ') rest++;
+    if (n == 2 && *rest && !isdigit((unsigned char)*rest)) continue;   // "OP", "ED 2"; not "Ed meets Al"
+    return len >= W[i].min && len <= W[i].max ? W[i].type : NULL;
   }
   return NULL;
 }
